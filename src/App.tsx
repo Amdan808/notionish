@@ -10,6 +10,7 @@ import { backlinksFor, pageTitle, toBlockNoteBlocks, toPageDoc } from "./model";
 import { insertWikilink, noteSchema, setOpenPageHandler } from "./links";
 import { confirmAction } from "./confirm";
 import SearchPalette from "./SearchPalette";
+import QuickSwitcher from "./QuickSwitcher";
 import { isTauri, store } from "./store";
 
 type Status = "idle" | "saving" | "saved" | "error";
@@ -25,6 +26,7 @@ export default function App() {
   const [status, setStatus] = useState<Status>("idle");
   const [workspace, setWorkspace] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
 
   const docRef = useRef<PageDoc | null>(null);
   const timer = useRef<number | null>(null);
@@ -151,12 +153,18 @@ export default function App() {
     });
   }, [openByTitle]);
 
-  // Cmd+K opens search. Bind on window so it works from inside the editor too.
+  // ⌘K searches everything; ⌘O jumps by title. Bound on window so both work from inside
+  // the editor, which swallows most keys.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === "k") {
         e.preventDefault();
         setSearchOpen(true);
+      } else if (key === "o") {
+        e.preventDefault();
+        setQuickOpen(true);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -180,6 +188,10 @@ export default function App() {
           <button className="search-row" onClick={() => setSearchOpen(true)}>
             <span>Search</span>
             <kbd>⌘K</kbd>
+          </button>
+          <button className="search-row" onClick={() => setQuickOpen(true)}>
+            <span>Go to page</span>
+            <kbd>⌘O</kbd>
           </button>
           {pages.map((p) => (
             <div
@@ -241,6 +253,13 @@ export default function App() {
 
       {searchOpen && (
         <SearchPalette onPick={(id) => setActiveId(id)} onClose={() => setSearchOpen(false)} />
+      )}
+      {quickOpen && (
+        <QuickSwitcher
+          pages={pages}
+          onPick={(id) => setActiveId(id)}
+          onClose={() => setQuickOpen(false)}
+        />
       )}
     </div>
   );

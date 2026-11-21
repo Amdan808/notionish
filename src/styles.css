@@ -440,6 +440,18 @@ body {
   padding: 0 1px;
 }
 
+.palette-title mark {
+  background: transparent;
+  color: inherit;
+  font-weight: 700;
+  border-bottom: 2px solid rgba(58, 110, 165, 0.55);
+  padding-bottom: 0;
+}
+
+.palette-row.single {
+  padding: 11px 12px;
+}
+
 .palette-empty {
   padding: 18px 14px;
   font-size: 13px;

@@ -17,6 +17,7 @@ import {
   toBlockNoteBlocks,
   toPageDoc,
 } from "./model.ts";
+import { fuzzyMatch, highlight } from "./fuzzy.ts";
 
 const nested: BNBlock[] = [
   {
@@ -175,6 +176,30 @@ assert.ok(titleHit.score >= 5, "title matches outrank body-only matches");
 
 assert.ok(pageText(searchable).includes("Lacinato kale"), "page text is extracted");
 
-console.log("model round-trip: all 10 assertions passed");
+// 11. Fuzzy title matching: subsequences match, non-subsequences don't, and tighter
+//     matches on shorter titles rank first.
+assert.ok(fuzzyMatch("kale", "Kale"), "exact word matches");
+assert.ok(fuzzyMatch("kale", "Lacinato kale salad"), "substring matches");
+assert.ok(fuzzyMatch("kls", "Kale Salad"), "subsequence matches");
+assert.equal(fuzzyMatch("kale", "Brassica"), null, "missing characters do not match");
+assert.equal(fuzzyMatch("elk", "Kale"), null, "order matters");
+assert.equal(fuzzyMatch("   ", "Kale")?.score, 0, "blank query matches everything at score 0");
+
+const rank = ["Lacinato kale salad", "Kale", "Kaleidoscope notes"]
+  .map((t) => ({ t, s: fuzzyMatch("kale", t)?.score ?? -Infinity }))
+  .sort((a, b) => b.s - a.s)
+  .map((r) => r.t);
+assert.equal(rank[0], "Kale", `shortest tightest match should win, got ${rank.join(" > ")}`);
+
+// 12. Highlighting marks exactly the matched characters.
+const parts = highlight("Kale", fuzzyMatch("kl", "Kale")!.indices);
+assert.equal(
+  parts.map((p) => (p.hit ? `[${p.text}]` : p.text)).join(""),
+  "[K]a[l]e",
+  "runs are grouped and only matched chars are marked",
+);
+
+console.log("model round-trip: all 12 assertions passed");
+
 
 
