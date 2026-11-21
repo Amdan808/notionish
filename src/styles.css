@@ -127,8 +127,49 @@ body {
   cursor: pointer;
 }
 
+.row-action {
+  opacity: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.row-action:hover {
+  color: var(--ink);
+  background: var(--active);
+}
+
+.twisty {
+  width: 14px;
+  flex: 0 0 14px;
+  border: none;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 10px;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+  border-radius: 3px;
+}
+
+.twisty:hover {
+  background: var(--active);
+  color: var(--ink);
+}
+
+.twisty.empty {
+  cursor: default;
+}
+
 .page-row:hover .row-delete,
-.page-row.active .row-delete {
+.page-row.active .row-delete,
+.page-row:hover .row-action,
+.page-row.active .row-action {
   opacity: 1;
 }
 
@@ -243,6 +284,43 @@ body {
 }
 
 /* ---------------- wikilinks ---------------- */
+
+.breadcrumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+}
+
+.crumb {
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.crumb:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.crumb + .crumb::before {
+  content: "/";
+  color: #c9c9c4;
+  margin-right: 8px;
+  margin-left: -2px;
+}
+
+.slash-icon {
+  font-size: 15px;
+  line-height: 1;
+}
 
 .wikilink {
   color: #3a6ea5;

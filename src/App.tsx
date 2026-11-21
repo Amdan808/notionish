@@ -2,11 +2,22 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PartialBlock } from "@blocknote/core";
 import { BlockNoteView } from "@blocknote/mantine";
 import { SuggestionMenuController, useCreateBlockNote } from "@blocknote/react";
+import {
+  getDefaultReactSlashMenuItems,
+  type DefaultReactSuggestionItem,
+} from "@blocknote/react";
 import "@blocknote/core/fonts/inter.css";
 import "@blocknote/mantine/style.css";
 
-import type { BNBlock, PageDoc, PageSummary } from "./model";
-import { backlinksFor, pageTitle, toBlockNoteBlocks, toPageDoc } from "./model";
+import type { BNBlock, PageDoc, PageNode, PageSummary } from "./model";
+import {
+  ancestorsOf,
+  backlinksFor,
+  pageTitle,
+  pageTree,
+  toBlockNoteBlocks,
+  toPageDoc,
+} from "./model";
 import { insertWikilink, noteSchema, setOpenPageHandler } from "./links";
 import { confirmAction } from "./confirm";
 import SearchPalette from "./SearchPalette";
@@ -27,6 +38,7 @@ export default function App() {
   const [workspace, setWorkspace] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
   const docRef = useRef<PageDoc | null>(null);
   const timer = useRef<number | null>(null);
@@ -96,33 +108,62 @@ export default function App() {
     [refresh],
   );
 
-  const createPage = async () => {
-    const created = await store.createPage("Untitled");
+  const createPage = async (parentId: string | null = null) => {
+    const created = await store.createPage("Untitled", parentId);
     await refresh();
+    if (parentId) {
+      // Make sure the new child is visible in the tree.
+      setCollapsed((prev) => {
+        if (!prev.has(parentId)) return prev;
+        const next = new Set(prev);
+        next.delete(parentId);
+        return next;
+      });
+    }
     setDoc(created);
     docRef.current = created;
     setActiveId(created.page.id);
+    return created;
   };
+
+  const toggleCollapsed = (id: string) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   const deletePage = async (id: string) => {
     const target = pages.find((p) => p.id === id);
     if (!target) return;
+
+    const childCount = pages.filter((p) => p.parent === id).length;
+    const detail =
+      childCount > 0
+        ? ` Its ${childCount} child ${childCount === 1 ? "page" : "pages"} will move up one level.`
+        : "";
     const ok = await confirmAction(
-      `Move "${target.title || "Untitled"}" to the workspace trash? You can restore the file by hand.`,
+      `Move "${target.title || "Untitled"}" to the workspace trash?${detail} You can restore the file by hand.`,
       { title: "Delete page", okLabel: "Move to trash", cancelLabel: "Cancel" },
     );
     if (!ok) return;
+
+    // Reparent before deleting, so children never point at a page that is gone.
+    const orphans = pages.filter((p) => p.parent === id);
+    for (const child of orphans) {
+      const doc = await store.loadPage(child.id);
+      if (!doc) continue;
+      doc.page.parent = target.parent;
+      doc.blocks[doc.page.id] = doc.page;
+      await store.savePage(doc);
+    }
+
     await store.deletePage(id);
     const rows = await refresh();
     if (activeId === id) {
       if (rows.length > 0) setActiveId(rows[0].id);
-      else {
-        const created = await store.createPage("Untitled");
-        await refresh();
-        setDoc(created);
-        docRef.current = created;
-        setActiveId(created.page.id);
-      }
+      else await createPage();
     }
   };
 
@@ -179,7 +220,7 @@ export default function App() {
       <aside className="sidebar">
         <div className="sidebar-head">
           <span className="brand">notionish</span>
-          <button className="icon-btn" title="New page" onClick={createPage}>
+          <button className="icon-btn" title="New page" onClick={() => void createPage()}>
             +
           </button>
         </div>
@@ -193,27 +234,18 @@ export default function App() {
             <span>Go to page</span>
             <kbd>⌘O</kbd>
           </button>
-          {pages.map((p) => (
-            <div
-              key={p.id}
-              className={`page-row${p.id === activeId ? " active" : ""}`}
-              onClick={() => setActiveId(p.id)}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => e.key === "Enter" && setActiveId(p.id)}
-            >
-              <span className="page-title">{p.title || "Untitled"}</span>
-              <button
-                className="row-delete"
-                title="Delete page"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void deletePage(p.id);
-                }}
-              >
-                ×
-              </button>
-            </div>
+          {pageTree(pages).map((node) => (
+            <PageRow
+              key={node.id}
+              node={node}
+              depth={0}
+              activeId={activeId}
+              collapsed={collapsed}
+              onSelect={setActiveId}
+              onToggle={toggleCollapsed}
+              onDelete={(id) => void deletePage(id)}
+              onAddChild={(id) => void createPage(id)}
+            />
           ))}
           {pages.length === 0 && <p className="empty">No pages yet.</p>}
         </nav>
@@ -244,7 +276,9 @@ export default function App() {
             onEdit={handleEdit}
             pageTitles={pages.map((p) => p.title)}
             backlinks={backlinks}
-            onOpenPage={(t) => void openByTitle(t)}
+            ancestors={ancestorsOf(doc.page.id, pages)}
+            onOpenId={(id) => setActiveId(id)}
+            onCreateChild={() => void createPage(doc.page.id)}
           />
         ) : (
           <div className="placeholder">Select or create a page.</div>
@@ -270,13 +304,17 @@ function PageEditor({
   onEdit,
   pageTitles,
   backlinks,
-  onOpenPage,
+  ancestors,
+  onOpenId,
+  onCreateChild,
 }: {
   doc: PageDoc;
   onEdit: (blocks: BNBlock[], title: string) => void;
   pageTitles: string[];
   backlinks: PageSummary[];
-  onOpenPage: (title: string) => void;
+  ancestors: PageSummary[];
+  onOpenId: (id: string) => void;
+  onCreateChild: () => void;
 }) {
   const [title, setTitle] = useState(pageTitle(doc));
   const titleRef = useRef(title);
@@ -297,6 +335,15 @@ function PageEditor({
 
   return (
     <div className="page">
+      {ancestors.length > 0 && (
+        <div className="breadcrumbs">
+          {ancestors.map((a) => (
+            <button key={a.id} className="crumb" onClick={() => onOpenId(a.id)}>
+              {a.title || "Untitled"}
+            </button>
+          ))}
+        </div>
+      )}
       <input
         className="page-title-input"
         value={title}
@@ -309,6 +356,26 @@ function PageEditor({
         }}
       />
       <BlockNoteView editor={editor} theme="light" onChange={() => emit(titleRef.current)}>
+        <SuggestionMenuController
+          triggerCharacter="/"
+          getItems={async (query) => {
+            const q = query.trim().toLowerCase();
+            const childPage: DefaultReactSuggestionItem = {
+              title: "Child page",
+              subtext: "Nest a new page under this one",
+              aliases: ["page", "subpage", "child", "nested", "new page"],
+              icon: <span className="slash-icon">↳</span>,
+              onItemClick: () => onCreateChild(),
+            };
+            const items = [...getDefaultReactSlashMenuItems(editor), childPage];
+            if (!q) return items;
+            return items.filter(
+              (item) =>
+                item.title.toLowerCase().includes(q) ||
+                (item.aliases ?? []).some((a) => a.toLowerCase().includes(q)),
+            );
+          }}
+        />
         <SuggestionMenuController
           triggerCharacter="[["
           getItems={async (query) => {
@@ -349,7 +416,7 @@ function PageEditor({
             <ul>
               {backlinks.map((b) => (
                 <li key={b.id}>
-                  <button className="backlink" onClick={() => onOpenPage(b.title)}>
+                  <button className="backlink" onClick={() => onOpenId(b.id)}>
                     {b.title || "Untitled"}
                   </button>
                 </li>
@@ -363,5 +430,94 @@ function PageEditor({
         )}
       </footer>
     </div>
+  );
+}
+
+function PageRow({
+  node,
+  depth,
+  activeId,
+  collapsed,
+  onSelect,
+  onToggle,
+  onDelete,
+  onAddChild,
+}: {
+  node: PageNode;
+  depth: number;
+  activeId: string | null;
+  collapsed: Set<string>;
+  onSelect: (id: string) => void;
+  onToggle: (id: string) => void;
+  onDelete: (id: string) => void;
+  onAddChild: (id: string) => void;
+}) {
+  const hasChildren = node.children.length > 0;
+  const isOpen = !collapsed.has(node.id);
+
+  return (
+    <>
+      <div
+        className={`page-row${node.id === activeId ? " active" : ""}`}
+        style={{ paddingLeft: 8 + depth * 14 }}
+        onClick={() => onSelect(node.id)}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") onSelect(node.id);
+        }}
+      >
+        <button
+          className={`twisty${hasChildren ? "" : " empty"}`}
+          tabIndex={hasChildren ? 0 : -1}
+          aria-label={isOpen ? "Collapse" : "Expand"}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (hasChildren) onToggle(node.id);
+          }}
+        >
+          {hasChildren ? (isOpen ? "▾" : "▸") : ""}
+        </button>
+
+        <span className="page-title">{node.title || "Untitled"}</span>
+
+        <button
+          className="row-action"
+          title="New child page"
+          onClick={(e) => {
+            e.stopPropagation();
+            onAddChild(node.id);
+          }}
+        >
+          +
+        </button>
+        <button
+          className="row-delete"
+          title="Delete page"
+          onClick={(e) => {
+            e.stopPropagation();
+            onDelete(node.id);
+          }}
+        >
+          ×
+        </button>
+      </div>
+
+      {hasChildren &&
+        isOpen &&
+        node.children.map((child) => (
+          <PageRow
+            key={child.id}
+            node={child}
+            depth={depth + 1}
+            activeId={activeId}
+            collapsed={collapsed}
+            onSelect={onSelect}
+            onToggle={onToggle}
+            onDelete={onDelete}
+            onAddChild={onAddChild}
+          />
+        ))}
+    </>
   );
 }

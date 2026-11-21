@@ -8,10 +8,12 @@
 import assert from "node:assert/strict";
 import type { BNBlock } from "./model.ts";
 import {
+  ancestorsOf,
   backlinksFor,
   emptyPage,
   linksFromDoc,
   pageText,
+  pageTree,
   searchDoc,
   summarize,
   toBlockNoteBlocks,
@@ -199,7 +201,44 @@ assert.equal(
   "runs are grouped and only matched chars are marked",
 );
 
-console.log("model round-trip: all 12 assertions passed");
+// 13. Page tree: nesting, breadcrumb chain, and resilience to bad pointers.
+const row = (id: string, parent: string | null, order: number, title: string) => ({
+  id,
+  title,
+  parent,
+  order,
+  updatedAt: "",
+  links: [],
+});
+
+const flatRows = [
+  row("a", null, 0, "A"),
+  row("b", "a", 1, "B"),
+  row("c", "b", 2, "C"),
+  row("d", null, 3, "D"),
+];
+
+const tree = pageTree(flatRows);
+assert.equal(tree.length, 2, "two roots");
+assert.equal(tree[0].id, "a", "root order follows summary order");
+assert.equal(tree[0].children[0].id, "b", "child attached to its parent");
+assert.equal(tree[0].children[0].children[0].id, "c", "grandchild attached");
+assert.deepEqual(
+  ancestorsOf("c", flatRows).map((p) => p.id),
+  ["a", "b"],
+  "breadcrumbs are root-first",
+);
+
+// A parent cycle must not hide pages: both become roots.
+const cyclic = pageTree([row("e", "f", 0, "E"), row("f", "e", 1, "F")]);
+assert.equal(cyclic.length, 2, "cycle broken, nothing lost");
+
+// A dangling parent pointer falls back to root.
+const orphaned = pageTree([row("g", "gone", 0, "G")]);
+assert.equal(orphaned.length, 1);
+assert.equal(orphaned[0].id, "g");
+
+console.log("model round-trip: all 13 assertions passed");
 
 
 

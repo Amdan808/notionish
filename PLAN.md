@@ -47,6 +47,8 @@ Living document, updated in place. Tauri + React + BlockNote, local-first JSON f
 - **Search**: ⌘K palette over page titles and body text, with highlighted snippets.
   Text extraction and ranking happen in Rust; the browser fallback mirrors it in TS
   (`pageText`, `searchDoc`) and is covered by `npm test`
+- **Quick switcher**: ⌘O fuzzy title jump. Subsequence match off the in-memory page list,
+  no IO per keystroke. Complementary to ⌘K: fuzzy/titles vs literal/full text
 
 **Not started**
 - Nested pages / page tree

@@ -17,7 +17,7 @@ export interface PageStore {
   listPages(): Promise<PageSummary[]>;
   loadPage(id: string): Promise<PageDoc | null>;
   savePage(doc: PageDoc): Promise<void>;
-  createPage(title: string): Promise<PageDoc>;
+  createPage(title: string, parentId?: string | null): Promise<PageDoc>;
   deletePage(id: string): Promise<void>;
   revealWorkspace(): Promise<void>;
   searchPages(query: string, limit?: number): Promise<SearchHit[]>;
@@ -45,8 +45,8 @@ class TauriStore implements PageStore {
   searchPages = (query: string, limit = 20) =>
     this.invoke<SearchHit[]>("search_pages", { query, limit });
 
-  async createPage(title: string): Promise<PageDoc> {
-    const doc = emptyPage(title);
+  async createPage(title: string, parentId: string | null = null): Promise<PageDoc> {
+    const doc = emptyPage(title, parentId);
     await this.savePage(doc);
     return doc;
   }
@@ -92,8 +92,8 @@ class LocalStore implements PageStore {
     this.writeIndex(rows);
   }
 
-  async createPage(title: string) {
-    const doc = emptyPage(title);
+  async createPage(title: string, parentId: string | null = null) {
+    const doc = emptyPage(title, parentId);
     await this.savePage(doc);
     return doc;
   }

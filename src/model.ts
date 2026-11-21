@@ -72,14 +72,18 @@ export function newBlockId(): BlockId {
   return crypto.randomUUID();
 }
 
-export function emptyPage(title: string, id: BlockId = newBlockId()): PageDoc {
+export function emptyPage(
+  title: string,
+  parent: BlockId | null = null,
+  id: BlockId = newBlockId(),
+): PageDoc {
   const ts = now();
   const page: Block = {
     id,
     type: "page",
     props: { title },
     children: [],
-    parent: null,
+    parent,
     createdAt: ts,
     updatedAt: ts,
   };
@@ -287,4 +291,85 @@ export function searchDoc(doc: PageDoc, title: string, query: string): SearchHit
 /** Count every block in a page, for a cheap "did anything change" signal. */
 export function blockCount(doc: PageDoc): number {
   return Object.keys(doc.blocks).length;
+}
+
+// ---------------------------------------------------------------------------
+// Page tree
+// ---------------------------------------------------------------------------
+
+export interface PageNode extends PageSummary {
+  children: PageNode[];
+}
+
+/** True when every parent pointer on the way up resolves without revisiting a page. */
+function chainIsClean(id: string, byId: Map<string, PageSummary>): boolean {
+  const seen = new Set<string>([id]);
+  let cur = byId.get(id)?.parent ?? null;
+  while (cur) {
+    if (seen.has(cur)) return false;
+    seen.add(cur);
+    cur = byId.get(cur)?.parent ?? null;
+  }
+  return true;
+}
+
+/**
+ * Build the sidebar tree. A page whose parent is missing or loops becomes a root, so a
+ * corrupt pointer costs one nesting level instead of hiding the page entirely.
+ */
+export function pageTree(pages: PageSummary[]): PageNode[] {
+  const byId = new Map(pages.map((p) => [p.id, p]));
+  const nodes = new Map<string, PageNode>(
+    pages.map((p) => [p.id, { ...p, children: [] as PageNode[] }]),
+  );
+
+  const roots: PageNode[] = [];
+  for (const page of pages) {
+    const node = nodes.get(page.id)!;
+    const parent =
+      page.parent && byId.has(page.parent) && chainIsClean(page.id, byId)
+        ? nodes.get(page.parent)
+        : undefined;
+    if (parent && parent !== node) parent.children.push(node);
+    else roots.push(node);
+  }
+
+  const sortRec = (list: PageNode[]) => {
+    list.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+    for (const n of list) sortRec(n.children);
+  };
+  sortRec(roots);
+  return roots;
+}
+
+/** Root-first trail of ancestors for breadcrumbs. */
+export function ancestorsOf(id: string, pages: PageSummary[]): PageSummary[] {
+  const byId = new Map(pages.map((p) => [p.id, p]));
+  const chain: PageSummary[] = [];
+  const seen = new Set<string>([id]);
+  let cur = byId.get(id)?.parent ?? null;
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const page = byId.get(cur);
+    if (!page) break;
+    chain.unshift(page);
+    cur = page.parent;
+  }
+  return chain;
+}
+
+/** Ids of every descendant of `id`, depth first. */
+export function descendantsOf(id: string, pages: PageSummary[]): PageSummary[] {
+  const out: PageSummary[] = [];
+  const walk = (parentId: string, depth: number) => {
+    if (depth > 32) return;
+    for (const p of pages) {
+      if (p.parent === parentId) {
+        out.push(p);
+        walk(p.id, depth + 1);
+      }
+    }
+  };
+  walk(id, 0);
+  return out;
 }
