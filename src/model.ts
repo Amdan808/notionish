@@ -1,0 +1,211 @@
+/**
+ * Our block model, plus the conversion to and from BlockNote's nested document.
+ *
+ * Notion's block is { id, type, properties, content, parent } where `content` is the
+ * list of *child block ids*. BlockNote's block is { id, type, props, content, children }
+ * where `content` is the inline payload (the text) and `children` is the nested array.
+ * The word "content" means opposite things in the two systems, so we rename Notion's:
+ *
+ *   Notion `properties` -> our `props`
+ *   Notion `content`    -> our `children`   (ordered downward pointers)
+ *   Notion `parent`     -> our `parent`     (upward pointer)
+ *   Notion rich text    -> our `content`    (inline payload)
+ *
+ * Two rules from the teardown that we keep:
+ *   1. `props` is never pruned when the type changes. It is a superset of what the
+ *      current type reads, so turning a checked to-do into a heading and back keeps
+ *      the checkmark.
+ *   2. A block is written back to disk exactly once per save, whole, so a crash cannot
+ *      leave a half-updated tree.
+ */
+
+export type BlockId = string;
+
+export interface Block {
+  id: BlockId;
+  type: string;
+  /** Type-specific attributes. Never pruned on type change. */
+  props: Record<string, unknown>;
+  /** Inline payload: rich text runs, table content, or undefined for atoms. */
+  content?: unknown;
+  /** Ordered child block ids — the downward pointers that define order. */
+  children: BlockId[];
+  /** Upward pointer. Null only for the page block itself. */
+  parent: BlockId | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PageDoc {
+  version: 1;
+  page: Block;
+  blocks: Record<BlockId, Block>;
+}
+
+export interface PageSummary {
+  id: BlockId;
+  title: string;
+  parent: BlockId | null;
+  order: number;
+  updatedAt: string;
+  /** Titles this page links to. Derived on read, never stored. */
+  links: string[];
+}
+
+// ---------------------------------------------------------------------------
+// BlockNote <-> Block
+// ---------------------------------------------------------------------------
+
+/** The slice of BlockNote's Block type we actually touch. Kept structural so we do not
+ *  depend on BlockNote's generics in the persisted format. */
+export interface BNBlock {
+  id: string;
+  type: string;
+  props: Record<string, unknown>;
+  content?: unknown;
+  children: BNBlock[];
+}
+
+const now = () => new Date().toISOString();
+
+export function newBlockId(): BlockId {
+  return crypto.randomUUID();
+}
+
+export function emptyPage(title: string, id: BlockId = newBlockId()): PageDoc {
+  const ts = now();
+  const page: Block = {
+    id,
+    type: "page",
+    props: { title },
+    children: [],
+    parent: null,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  return { version: 1, page, blocks: { [id]: page } };
+}
+
+export function pageTitle(doc: PageDoc): string {
+  const t = doc.page.props.title;
+  return typeof t === "string" && t.trim() ? t : "Untitled";
+}
+
+/**
+ * Flatten BlockNote's nested document into the page's block map.
+ * `previous` lets us keep original createdAt timestamps across saves.
+ */
+export function toPageDoc(
+  doc: PageDoc,
+  blocks: BNBlock[],
+  title: string,
+): PageDoc {
+  const ts = now();
+  const map: Record<BlockId, Block> = {};
+
+  const walk = (siblings: BNBlock[], parent: BlockId | null): BlockId[] =>
+    siblings.map((bn) => {
+      const prev = doc.blocks[bn.id];
+      map[bn.id] = {
+        id: bn.id,
+        type: bn.type,
+        props: { ...bn.props },
+        content: bn.content,
+        children: walk(bn.children ?? [], bn.id),
+        parent,
+        createdAt: prev?.createdAt ?? ts,
+        updatedAt: ts,
+      };
+      return bn.id;
+    });
+
+  const rootIds = walk(blocks, doc.page.id);
+
+  const page: Block = {
+    ...doc.page,
+    props: { ...doc.page.props, title },
+    children: rootIds,
+    updatedAt: ts,
+  };
+
+  map[page.id] = page;
+  return { version: 1, page, blocks: map };
+}
+
+/** Rebuild BlockNote's nested document from the flat page map. */
+export function toBlockNoteBlocks(doc: PageDoc): BNBlock[] {
+  const build = (ids: BlockId[]): BNBlock[] =>
+    ids
+      .map((id) => doc.blocks[id])
+      .filter((b): b is Block => Boolean(b))
+      .map((b) => ({
+        id: b.id,
+        type: b.type,
+        props: b.props,
+        content: b.content,
+        children: build(b.children),
+      }));
+
+  return build(doc.page.children);
+}
+
+export function summarize(doc: PageDoc, order: number): PageSummary {
+  return {
+    id: doc.page.id,
+    title: pageTitle(doc),
+    parent: doc.page.parent,
+    order,
+    updatedAt: doc.page.updatedAt,
+    links: linksFromDoc(doc),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Links
+// ---------------------------------------------------------------------------
+
+/** `[[Target]]` inside a run of text. Mirrors the Rust scanner in store.rs. */
+const WIKILINK_RE = /\[\[([^[\]\n]+)\]\]/g;
+
+function pushLink(out: string[], target: string) {
+  const t = target.trim();
+  if (!t) return;
+  if (out.some((s) => s.toLowerCase() === t.toLowerCase())) return;
+  out.push(t);
+}
+
+/** Every title a page links to, whether typed as `[[text]]` or inserted as a chip. */
+export function linksFromDoc(doc: PageDoc): string[] {
+  const out: string[] = [];
+  const walk = (v: unknown, depth: number) => {
+    if (depth > 24 || v === null || typeof v !== "object") return;
+    if (Array.isArray(v)) {
+      for (const item of v) walk(item, depth + 1);
+      return;
+    }
+    const obj = v as Record<string, unknown>;
+    if (obj.type === "wikilink") {
+      const props = obj.props as Record<string, unknown> | undefined;
+      if (typeof props?.target === "string") pushLink(out, props.target);
+    }
+    if (typeof obj.text === "string") {
+      for (const m of obj.text.matchAll(WIKILINK_RE)) pushLink(out, m[1]);
+    }
+    for (const child of Object.values(obj)) walk(child, depth + 1);
+  };
+
+  for (const block of Object.values(doc.blocks)) walk(block.content, 0);
+  return out.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+}
+
+/** Pages that link to `title`, case-insensitively. */
+export function backlinksFor(title: string, pages: PageSummary[]): PageSummary[] {
+  const needle = title.trim().toLowerCase();
+  if (!needle) return [];
+  return pages.filter((p) => p.links.some((l) => l.toLowerCase() === needle));
+}
+
+/** Count every block in a page, for a cheap "did anything change" signal. */
+export function blockCount(doc: PageDoc): number {
+  return Object.keys(doc.blocks).length;
+}

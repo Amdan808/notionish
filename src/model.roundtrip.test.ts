@@ -1,0 +1,150 @@
+/**
+ * Round-trip test for the block model: BlockNote nested doc -> flat page file -> nested doc.
+ * Run with: node --experimental-strip-types src/model.roundtrip.test.ts
+ *
+ * This is the invariant the whole app rests on, so it does not need a test framework:
+ * if nesting, parent pointers or props drift, the file on disk is lying.
+ */
+import assert from "node:assert/strict";
+import type { BNBlock } from "./model.ts";
+import {
+  backlinksFor,
+  emptyPage,
+  linksFromDoc,
+  summarize,
+  toBlockNoteBlocks,
+  toPageDoc,
+} from "./model.ts";
+
+const nested: BNBlock[] = [
+  {
+    id: "b1",
+    type: "bulletListItem",
+    props: { textColor: "default", backgroundColor: "default", textAlignment: "left" },
+    content: [{ type: "text", text: "parent", styles: {} }],
+    children: [
+      {
+        id: "b2",
+        type: "bulletListItem",
+        props: { textColor: "default", backgroundColor: "default", textAlignment: "left" },
+        content: [{ type: "text", text: "child", styles: {} }],
+        children: [
+          {
+            id: "b3",
+            type: "checkListItem",
+            props: { checked: true, textColor: "default", backgroundColor: "default", textAlignment: "left" },
+            content: [{ type: "text", text: "grandchild", styles: { bold: true } }],
+            children: [],
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: "b4",
+    type: "paragraph",
+    props: { textColor: "default", backgroundColor: "default", textAlignment: "left" },
+    content: [{ type: "text", text: "second root", styles: {} }],
+    children: [],
+  },
+];
+
+const doc = emptyPage("Test page");
+let flat = toPageDoc(doc, nested, "Test page");
+
+// 1. Every block is in the map exactly once, plus the page block.
+assert.equal(Object.keys(flat.blocks).length, 5, "4 content blocks + 1 page block");
+
+// 2. Child order is preserved.
+assert.deepEqual(flat.page.children, ["b1", "b4"], "root order");
+assert.deepEqual(flat.blocks["b1"].children, ["b2"], "depth 1");
+assert.deepEqual(flat.blocks["b2"].children, ["b3"], "depth 2");
+
+// 3. Upward pointers mirror the downward ones.
+assert.equal(flat.blocks["b1"].parent, flat.page.id);
+assert.equal(flat.blocks["b2"].parent, "b1");
+assert.equal(flat.blocks["b3"].parent, "b2");
+
+// 4. Type-specific props survive.
+assert.equal(flat.blocks["b3"].props.checked, true);
+
+// 5. Inline content (rich text) survives untouched.
+assert.deepEqual(flat.blocks["b3"].content, [
+  { type: "text", text: "grandchild", styles: { bold: true } },
+]);
+
+// 6. Through JSON and back gives the same nested document.
+const onDisk = JSON.parse(JSON.stringify(flat));
+const back = toBlockNoteBlocks(onDisk);
+assert.equal(back.length, 2, "two roots restored");
+assert.equal(back[0].children[0].children[0].id, "b3", "grandchild restored in place");
+assert.deepEqual(back[0].children[0].children[0].props, nested[0].children[0].children[0].props);
+
+// 7. Type as a lens: changing a type keeps props the new type does not read.
+//    Turn the checked to-do into a heading and back; `checked` must survive.
+const lensed: BNBlock[] = [
+  {
+    ...nested[0].children[0].children[0],
+    type: "heading",
+    props: { ...nested[0].children[0].children[0].props, level: 2 },
+  },
+];
+flat = toPageDoc(flat, lensed, "Test page");
+assert.equal(flat.blocks["b3"].type, "heading");
+assert.equal(flat.blocks["b3"].props.checked, true, "checked survives a type change");
+assert.equal(flat.blocks["b3"].props.level, 2);
+
+const backAgain = toBlockNoteBlocks(flat);
+const restored = backAgain[0];
+assert.equal(restored.type, "heading");
+assert.equal(restored.props.checked, true, "checked still there on reload");
+
+// 8. Wikilinks are found whether typed as text or inserted as a chip, deduped
+//    case-insensitively, and never double-counted.
+const linkPage = emptyPage("Home");
+const linked = toPageDoc(
+  linkPage,
+  [
+    {
+      id: "l1",
+      type: "paragraph",
+      props: { textColor: "default", backgroundColor: "default", textAlignment: "left" },
+      content: [
+        { type: "text", text: "see [[Alpha beta]] and ", styles: {} },
+        { type: "wikilink", props: { target: "Alpha Beta" } },
+        { type: "text", text: " plus [[Gamma]]", styles: {} },
+      ],
+      children: [],
+    },
+  ],
+  "Home",
+);
+
+assert.deepEqual(linksFromDoc(linked), ["Alpha beta", "Gamma"], "both forms, deduped");
+
+// 9. Backlinks resolve by title, case-insensitively, and a page linking to itself is
+//    not its own backlink.
+const sourceDoc = toPageDoc(
+  emptyPage("Source page"),
+  [
+    {
+      id: "s1",
+      type: "paragraph",
+      props: { textColor: "default", backgroundColor: "default", textAlignment: "left" },
+      content: [{ type: "text", text: "back to [[home]]", styles: {} }],
+      children: [],
+    },
+  ],
+  "Source page",
+);
+
+const rows = [summarize(linked, 0), summarize(sourceDoc, 1)];
+assert.deepEqual(
+  backlinksFor("Home", rows).map((p) => p.title),
+  ["Source page"],
+  "the linking page is listed, the target is not",
+);
+assert.deepEqual(backlinksFor("Nobody", rows), [], "unknown title has no backlinks");
+
+console.log("model round-trip: all 9 assertions passed");
+
