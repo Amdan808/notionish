@@ -9,8 +9,8 @@
  * localStorage so the editor is still usable. Same interface, so the UI does not care.
  */
 
-import type { PageDoc, PageSummary } from "./model";
-import { emptyPage, pageTitle, summarize } from "./model";
+import type { PageDoc, PageSummary, SearchHit } from "./model";
+import { emptyPage, pageTitle, searchDoc, summarize } from "./model";
 
 export interface PageStore {
   workspacePath(): Promise<string>;
@@ -20,6 +20,7 @@ export interface PageStore {
   createPage(title: string): Promise<PageDoc>;
   deletePage(id: string): Promise<void>;
   revealWorkspace(): Promise<void>;
+  searchPages(query: string, limit?: number): Promise<SearchHit[]>;
 }
 
 export const isTauri = (): boolean =>
@@ -41,6 +42,8 @@ class TauriStore implements PageStore {
   savePage = (doc: PageDoc) => this.invoke<void>("save_page", { doc });
   deletePage = (id: string) => this.invoke<void>("delete_page", { id });
   revealWorkspace = () => this.invoke<void>("reveal_workspace");
+  searchPages = (query: string, limit = 20) =>
+    this.invoke<SearchHit[]>("search_pages", { query, limit });
 
   async createPage(title: string): Promise<PageDoc> {
     const doc = emptyPage(title);
@@ -102,6 +105,18 @@ class LocalStore implements PageStore {
 
   async revealWorkspace() {
     console.info("notionish: nothing to reveal in browser mode");
+  }
+
+  async searchPages(query: string, limit = 20) {
+    const hits: SearchHit[] = [];
+    for (const row of this.readIndex()) {
+      const doc = await this.loadPage(row.id);
+      if (!doc) continue;
+      const hit = searchDoc(doc, row.title, query);
+      if (hit) hits.push(hit);
+    }
+    hits.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
+    return hits.slice(0, limit);
   }
 }
 

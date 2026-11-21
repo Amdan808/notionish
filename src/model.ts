@@ -205,6 +205,85 @@ export function backlinksFor(title: string, pages: PageSummary[]): PageSummary[]
   return pages.filter((p) => p.links.some((l) => l.toLowerCase() === needle));
 }
 
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+export interface SearchHit {
+  id: string;
+  title: string;
+  score: number;
+  /** Snippet split around the match so the UI highlights without parsing. */
+  pre: string;
+  hit: string;
+  post: string;
+}
+
+/** Plain text of a page in document order. Mirrors `page_text` in store.rs. */
+export function pageText(doc: PageDoc): string {
+  const parts: string[] = [];
+
+  const inline = (v: unknown) => {
+    if (v === null || typeof v !== "object") return;
+    if (Array.isArray(v)) {
+      for (const item of v) inline(item);
+      return;
+    }
+    const obj = v as Record<string, unknown>;
+    if (obj.type === "wikilink") {
+      const props = obj.props as Record<string, unknown> | undefined;
+      if (typeof props?.target === "string") parts.push(props.target);
+    }
+    if (typeof obj.text === "string") parts.push(obj.text);
+    for (const [key, child] of Object.entries(obj)) {
+      if (key === "text" || key === "props") continue;
+      inline(child);
+    }
+  };
+
+  const walk = (ids: string[], depth: number) => {
+    if (depth > 32) return;
+    for (const id of ids) {
+      const block = doc.blocks[id];
+      if (!block) continue;
+      inline(block.content);
+      walk(block.children, depth + 1);
+    }
+  };
+
+  walk(doc.page.children, 0);
+  return parts.join(" ");
+}
+
+/** Case-insensitive substring search with a snippet. Mirrors `search_pages` in store.rs. */
+export function searchDoc(doc: PageDoc, title: string, query: string): SearchHit | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+
+  const body = pageText(doc);
+  const bodyLower = body.toLowerCase();
+  let score = 0;
+  if (title.toLowerCase().includes(q)) score += 5;
+  score += Math.min(5, bodyLower.split(q).length - 1);
+  if (score === 0) return null;
+
+  const pos = bodyLower.indexOf(q);
+  if (pos < 0) {
+    return { id: doc.page.id, title, score, pre: "", hit: "", post: "title match" };
+  }
+
+  const start = Math.max(0, pos - 40);
+  const end = Math.min(body.length, pos + q.length + 60);
+  return {
+    id: doc.page.id,
+    title,
+    score,
+    pre: (start > 0 ? "…" : "") + body.slice(start, pos),
+    hit: body.slice(pos, pos + q.length),
+    post: body.slice(pos + q.length, end) + (end < body.length ? "…" : ""),
+  };
+}
+
 /** Count every block in a page, for a cheap "did anything change" signal. */
 export function blockCount(doc: PageDoc): number {
   return Object.keys(doc.blocks).length;

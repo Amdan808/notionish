@@ -11,6 +11,8 @@ import {
   backlinksFor,
   emptyPage,
   linksFromDoc,
+  pageText,
+  searchDoc,
   summarize,
   toBlockNoteBlocks,
   toPageDoc,
@@ -146,5 +148,33 @@ assert.deepEqual(
 );
 assert.deepEqual(backlinksFor("Nobody", rows), [], "unknown title has no backlinks");
 
-console.log("model round-trip: all 9 assertions passed");
+// 10. Search: body matches produce a snippet containing the hit, title matches score
+//     higher, and misses return null.
+const searchable = toPageDoc(
+  emptyPage("Kale"),
+  [
+    {
+      id: "x1",
+      type: "paragraph",
+      props: { textColor: "default", backgroundColor: "default", textAlignment: "left" },
+      content: [{ type: "text", text: "Lacinato kale is a brassica", styles: {} }],
+      children: [],
+    },
+  ],
+  "Kale",
+);
+
+const bodyHit = searchDoc(searchable, "Kale", "brassica");
+assert.ok(bodyHit, "body match found");
+assert.equal(bodyHit.hit, "brassica");
+assert.equal(searchDoc(searchable, "Kale", "zzz"), null, "miss returns null");
+
+const titleHit = searchDoc(searchable, "Kale", "kale");
+assert.ok(titleHit, "title match found");
+assert.ok(titleHit.score >= 5, "title matches outrank body-only matches");
+
+assert.ok(pageText(searchable).includes("Lacinato kale"), "page text is extracted");
+
+console.log("model round-trip: all 10 assertions passed");
+
 

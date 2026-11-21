@@ -9,6 +9,7 @@ import type { BNBlock, PageDoc, PageSummary } from "./model";
 import { backlinksFor, pageTitle, toBlockNoteBlocks, toPageDoc } from "./model";
 import { insertWikilink, noteSchema, setOpenPageHandler } from "./links";
 import { confirmAction } from "./confirm";
+import SearchPalette from "./SearchPalette";
 import { isTauri, store } from "./store";
 
 type Status = "idle" | "saving" | "saved" | "error";
@@ -23,6 +24,7 @@ export default function App() {
   const [doc, setDoc] = useState<PageDoc | null>(null);
   const [status, setStatus] = useState<Status>("idle");
   const [workspace, setWorkspace] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
 
   const docRef = useRef<PageDoc | null>(null);
   const timer = useRef<number | null>(null);
@@ -149,6 +151,18 @@ export default function App() {
     });
   }, [openByTitle]);
 
+  // Cmd+K opens search. Bind on window so it works from inside the editor too.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const activeTitle = doc ? pageTitle(doc) : "";
   const backlinks = backlinksFor(activeTitle, pages);
 
@@ -163,6 +177,10 @@ export default function App() {
         </div>
 
         <nav className="page-list">
+          <button className="search-row" onClick={() => setSearchOpen(true)}>
+            <span>Search</span>
+            <kbd>⌘K</kbd>
+          </button>
           {pages.map((p) => (
             <div
               key={p.id}
@@ -220,6 +238,10 @@ export default function App() {
           <div className="placeholder">Select or create a page.</div>
         )}
       </main>
+
+      {searchOpen && (
+        <SearchPalette onPick={(id) => setActiveId(id)} onClose={() => setSearchOpen(false)} />
+      )}
     </div>
   );
 }

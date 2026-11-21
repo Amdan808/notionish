@@ -44,9 +44,11 @@ Living document, updated in place. Tauri + React + BlockNote, local-first JSON f
 - **Backlinks**: every page lists the pages linking to it, resolved by title
 - Link index computed in Rust on every listing (`links` on each PageSummary), so the
   graph costs no extra file reads
+- **Search**: ⌘K palette over page titles and body text, with highlighted snippets.
+  Text extraction and ranking happen in Rust; the browser fallback mirrors it in TS
+  (`pageText`, `searchDoc`) and is covered by `npm test`
 
 **Not started**
-- Local search
 - Nested pages / page tree
 - Markdown export
 - Trash UI (files are in `.trash/`, nothing lists them)

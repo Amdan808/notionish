@@ -24,6 +24,18 @@ pub struct PageSummary {
     pub links: Vec<String>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub id: String,
+    pub title: String,
+    pub score: i32,
+    /// Snippet split around the match so the UI can highlight without parsing.
+    pub pre: String,
+    pub hit: String,
+    pub post: String,
+}
+
 fn workspace_root(app: &AppHandle) -> Result<PathBuf, String> {
     let base = app
         .path()
@@ -297,6 +309,179 @@ pub fn reveal_workspace(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+/// Plain text of an inline payload, in reading order. Wikilink chips contribute their target.
+fn inline_text(v: &Value, out: &mut String) {
+    if let Some(items) = v.as_array() {
+        for it in items {
+            inline_text(it, out);
+        }
+        return;
+    }
+    let Some(map) = v.as_object() else { return };
+
+    if map.get("type").and_then(Value::as_str) == Some("wikilink") {
+        if let Some(t) = map
+            .get("props")
+            .and_then(|p| p.get("target"))
+            .and_then(Value::as_str)
+        {
+            out.push_str(t);
+            out.push(' ');
+        }
+    }
+    if let Some(t) = map.get("text").and_then(Value::as_str) {
+        out.push_str(t);
+        out.push(' ');
+    }
+
+    // Table rows/cells nest further arrays; descend but never re-add the fields above.
+    for (key, child) in map {
+        if key == "text" || key == "props" {
+            continue;
+        }
+        inline_text(child, out);
+    }
+}
+
+fn walk_block_text(
+    blocks: &serde_json::Map<String, Value>,
+    ids: &[Value],
+    out: &mut String,
+    depth: usize,
+) {
+    if depth > 32 {
+        return;
+    }
+    for id in ids {
+        let Some(key) = id.as_str() else { continue };
+        let Some(block) = blocks.get(key) else { continue };
+        inline_text(block.get("content").unwrap_or(&Value::Null), out);
+        if let Some(children) = block.get("children").and_then(Value::as_array) {
+            walk_block_text(blocks, children, out, depth + 1);
+        }
+    }
+}
+
+fn page_text(doc: &Value) -> String {
+    let mut out = String::new();
+    let Some(blocks) = doc.get("blocks").and_then(Value::as_object) else {
+        return out;
+    };
+    match doc
+        .get("page")
+        .and_then(|p| p.get("children"))
+        .and_then(Value::as_array)
+    {
+        Some(root) => walk_block_text(blocks, root, &mut out, 0),
+        None => {
+            // No ordered root: still searchable, just unordered.
+            for b in blocks.values() {
+                inline_text(b.get("content").unwrap_or(&Value::Null), &mut out);
+            }
+        }
+    }
+    out
+}
+
+fn floor_boundary(s: &str, mut i: usize) -> usize {
+    if i >= s.len() {
+        return s.len();
+    }
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn ceil_boundary(s: &str, mut i: usize) -> usize {
+    if i >= s.len() {
+        return s.len();
+    }
+    while i < s.len() && !s.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
+/// Split text into (before, match, after) around a byte offset, with context and elisions.
+fn split_snippet(text: &str, pos: usize, len: usize) -> (String, String, String) {
+    let start = floor_boundary(text, pos.saturating_sub(40));
+    let end = ceil_boundary(text, (pos + len + 60).min(text.len()));
+    let mut pre = text[start..pos].to_string();
+    let hit = text[pos..(pos + len).min(text.len())].to_string();
+    let mut post = text[(pos + len).min(text.len())..end].to_string();
+    if start > 0 {
+        pre.insert_str(0, "…");
+    }
+    if end < text.len() {
+        post.push('…');
+    }
+    (pre, hit, post)
+}
+
+#[tauri::command]
+pub fn search_pages(
+    app: AppHandle,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<SearchHit>, String> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let dir = pages_dir(&app)?;
+    let mut hits: Vec<SearchHit> = Vec::new();
+
+    for entry in fs::read_dir(&dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else { continue };
+        let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let Some(row) = summarize(&doc, 0) else { continue };
+
+        let body = page_text(&doc);
+        let title_l = row.title.to_lowercase();
+        let body_l = body.to_lowercase();
+
+        let mut score = 0;
+        if title_l.contains(&q) {
+            score += 5;
+        }
+        score += body_l.matches(&q).count().min(5) as i32;
+        if score == 0 {
+            continue;
+        }
+
+        let (pre, hit, post) = match body_l.find(&q) {
+            Some(pos) => split_snippet(&body, pos, q.len()),
+            None => (String::new(), String::new(), String::from("title match")),
+        };
+
+        hits.push(SearchHit {
+            id: row.id,
+            title: row.title,
+            score,
+            pre,
+            hit,
+            post,
+        });
+    }
+
+    hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
+    hits.truncate(limit.unwrap_or(20));
+    Ok(hits)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,6 +512,51 @@ mod tests {
             ],
             "case-insensitive dedupe, trimmed targets, broken brackets ignored, sorted"
         );
+    }
+
+    #[test]
+    fn page_text_follows_document_order() {
+        let doc = json!({
+            "page": { "id": "p1", "props": { "title": "T" }, "children": ["a", "d"] },
+            "blocks": {
+                "a": { "type": "paragraph", "children": ["b"], "content": [
+                    { "type": "text", "text": "first" }
+                ]},
+                "b": { "type": "paragraph", "children": [], "content": [
+                    { "type": "text", "text": "nested" },
+                    { "type": "wikilink", "props": { "target": "Linked" } }
+                ]},
+                "d": { "type": "paragraph", "children": [], "content": [
+                    { "type": "text", "text": "last" }
+                ]}
+            }
+        });
+        let text = page_text(&doc);
+        let positions: Vec<usize> = ["first", "nested", "Linked", "last"]
+            .iter()
+            .map(|w| text.find(w).unwrap_or_else(|| panic!("{w} missing from {text:?}")))
+            .collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]), "out of order: {text:?}");
+    }
+
+    #[test]
+    fn snippet_is_elided_and_bounded() {
+        let text = format!("{}needle{}", "a".repeat(100), "b".repeat(100));
+        let pos = 100;
+        let (pre, hit, post) = split_snippet(&text, pos, "needle".len());
+        assert_eq!(hit, "needle");
+        assert!(pre.starts_with('…') && pre.ends_with('a'), "pre: {pre:?}");
+        assert!(post.starts_with('b') && post.ends_with('…'), "post: {post:?}");
+    }
+
+    #[test]
+    fn snippet_handles_multibyte_boundaries() {
+        let text = "héllo wörld çafé";
+        // offset inside the accented characters must not panic or split a codepoint
+        let (_, _, _) = split_snippet(text, 1, 2);
+        let (pre, hit, post) = split_snippet(&text, 6, 5);
+        assert!(text.contains(&hit));
+        assert!(!pre.is_empty() || !post.is_empty());
     }
 
     #[test]
