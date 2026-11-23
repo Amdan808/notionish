@@ -10,15 +10,21 @@ import type { BNBlock } from "./model.ts";
 import {
   ancestorsOf,
   backlinksFor,
+  blocksWithLinks,
   emptyPage,
+  hostOf,
   linksFromDoc,
+  linksOf,
   linkifyInline,
+  normalizeUrl,
   pageText,
   pageTree,
   searchDoc,
   summarize,
   toBlockNoteBlocks,
   toPageDoc,
+  withBlockLink,
+  withoutBlockLink,
 } from "./model.ts";
 import { fuzzyMatch, highlight } from "./fuzzy.ts";
 
@@ -254,7 +260,50 @@ const plain = [{ type: "text", text: "no links here", styles: {} }];
 assert.equal(linkifyInline(plain).length, 1, "text without links is left alone");
 assert.equal(linkifyInline(plain)[0], plain[0], "and not needlessly copied");
 
-console.log("model round-trip: all 14 assertions passed");
 
 
 
+// 15. Block links: several URLs per block, deduped by URL, pruned when the block goes.
+assert.equal(normalizeUrl("example.com/parts"), "https://example.com/parts");
+assert.equal(normalizeUrl("  https://a.b/c  "), "https://a.b/c");
+assert.equal(normalizeUrl("not a url"), null);
+assert.equal(normalizeUrl("   "), null);
+assert.equal(hostOf("https://www.rockauto.com/x"), "rockauto.com");
+
+const oil = emptyPage("Oil change") as any;
+const oilBlock = "b1";
+oil.blocks[oilBlock] = {
+  id: oilBlock,
+  type: "paragraph",
+  props: {},
+  content: [{ type: "text", text: "oil change", styles: {} }],
+  children: [],
+  parent: oil.page.id,
+  createdAt: "t",
+  updatedAt: "t",
+};
+oil.page.children = [oilBlock];
+
+let withLinks = withBlockLink(oil, oilBlock, { url: "https://a.com", title: "A", addedAt: "t" });
+withLinks = withBlockLink(withLinks, oilBlock, { url: "https://b.com", title: "B", addedAt: "t" });
+withLinks = withBlockLink(withLinks, oilBlock, { url: "https://a.com", title: "A2", addedAt: "t2" });
+
+assert.equal(linksOf(withLinks, oilBlock).length, 2, "re-adding a URL replaces it");
+assert.equal(linksOf(withLinks, oilBlock)[0].title, "A2", "newest link first");
+assert.equal(blocksWithLinks(withLinks).length, 1, "page walks find the block");
+
+const oneLeft = withoutBlockLink(withLinks, oilBlock, "https://b.com");
+assert.equal(linksOf(oneLeft, oilBlock).length, 1);
+assert.deepEqual(
+  withoutBlockLink(oneLeft, oilBlock, "https://a.com").blockLinks,
+  {},
+  "removing the last link drops the block key",
+);
+
+assert.deepEqual(
+  toPageDoc(withLinks, [], "Oil change").blockLinks,
+  {},
+  "links for a deleted block are pruned on save",
+);
+
+console.log("model round-trip: all 15 assertions passed");

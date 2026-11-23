@@ -40,6 +40,19 @@ export interface PageDoc {
   version: 1;
   page: Block;
   blocks: Record<BlockId, Block>;
+  /**
+   * URLs attached to individual blocks, keyed by block id. Separate from the block's own
+   * `props` so that turning a paragraph into a to-do cannot drop its references, and so
+   * that a block never has to grow a per-type prop just to hold links.
+   */
+  blockLinks?: Record<BlockId, BlockLink[]>;
+}
+
+/** A reference attached to a block. Not the same thing as an inline `[[wikilink]]`. */
+export interface BlockLink {
+  url: string;
+  title: string;
+  addedAt: string;
 }
 
 export interface PageSummary {
@@ -87,7 +100,7 @@ export function emptyPage(
     createdAt: ts,
     updatedAt: ts,
   };
-  return { version: 1, page, blocks: { [id]: page } };
+  return { version: 1, page, blocks: { [id]: page }, blockLinks: {} };
 }
 
 export function pageTitle(doc: PageDoc): string {
@@ -133,7 +146,15 @@ export function toPageDoc(
   };
 
   map[page.id] = page;
-  return { version: 1, page, blocks: map };
+
+  // Drop links belonging to blocks that no longer exist, so deleting a block cannot leave
+  // orphan entries in the file forever.
+  const blockLinks: Record<string, BlockLink[]> = {};
+  for (const [blockId, list] of Object.entries(doc.blockLinks ?? {})) {
+    if (map[blockId] && list.length > 0) blockLinks[blockId] = list;
+  }
+
+  return { version: 1, page, blocks: map, blockLinks };
 }
 
 /** Rebuild BlockNote's nested document from the flat page map. */
@@ -420,5 +441,65 @@ export function descendantsOf(id: string, pages: PageSummary[]): PageSummary[] {
     }
   };
   walk(id, 0);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Block links — several URLs attached to one block
+// ---------------------------------------------------------------------------
+
+/** Accept a bare domain, add https://, reject anything that is not a real link. */
+export function normalizeUrl(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+  if (/^(https?|mailto):/i.test(s)) return s;
+  if (/^[\w-]+(\.[\w-]+)+(\/.*)?$/.test(s)) return `https://${s}`;
+  return null;
+}
+
+export function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+}
+
+export function linksOf(doc: PageDoc, blockId: string): BlockLink[] {
+  return doc.blockLinks?.[blockId] ?? [];
+}
+
+/**
+ * Attach a URL to a block. Re-adding the same URL replaces the old entry instead of
+ * duplicating it, which is what happens when you paste a link twice.
+ */
+export function withBlockLink(doc: PageDoc, blockId: string, link: BlockLink): PageDoc {
+  const existing = linksOf(doc, blockId);
+  const next = [link, ...existing.filter((l) => l.url !== link.url)];
+  return { ...doc, blockLinks: { ...doc.blockLinks, [blockId]: next } };
+}
+
+export function withoutBlockLink(doc: PageDoc, blockId: string, url: string): PageDoc {
+  const next = linksOf(doc, blockId).filter((l) => l.url !== url);
+  const blockLinks: Record<string, BlockLink[]> = { ...doc.blockLinks };
+  if (next.length > 0) blockLinks[blockId] = next;
+  else delete blockLinks[blockId];
+  return { ...doc, blockLinks };
+}
+
+/** Every block that carries links, in document order. */
+export function blocksWithLinks(doc: PageDoc): { blockId: string; links: BlockLink[] }[] {
+  const out: { blockId: string; links: BlockLink[] }[] = [];
+  const seen = new Set<string>();
+  const walk = (ids: string[]) => {
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const links = linksOf(doc, id);
+      if (links.length > 0) out.push({ blockId: id, links });
+      walk(doc.blocks[id]?.children ?? []);
+    }
+  };
+  walk(doc.page.children);
   return out;
 }

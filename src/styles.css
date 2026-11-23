@@ -253,6 +253,196 @@ body {
   padding: 72px 52px 40vh;
 }
 
+/* ---------------- links panel ---------------- */
+
+.page-row {
+  display: flex;
+  align-items: flex-start;
+  min-height: 100%;
+}
+
+.page-row > .page {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.links-panel {
+  flex: 0 0 244px;
+  width: 244px;
+  position: sticky;
+  top: 0;
+  margin: 72px 20px 40px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.links-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.links-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.links-count {
+  font-size: 11px;
+  color: var(--ink-soft);
+  background: var(--side-bg);
+  border-radius: 9px;
+  padding: 1px 6px;
+}
+
+.links-block {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-soft);
+  border-left: 2px solid var(--line);
+  padding-left: 7px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.links-add {
+  display: flex;
+  gap: 6px;
+}
+
+.links-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: none;
+  color: var(--ink);
+}
+
+.links-input:focus {
+  border-color: #3a6ea5;
+}
+
+.links-input.invalid {
+  border-color: #c05b5b;
+}
+
+.links-add-btn {
+  font: inherit;
+  font-size: 12.5px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--side-bg);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.links-add-btn:hover:not(:disabled) {
+  background: var(--active);
+}
+
+.links-add-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.links-error {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  color: #c05b5b;
+}
+
+.links-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.links-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.links-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.links-open {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  text-align: left;
+  border: none;
+  background: transparent;
+  font: inherit;
+  padding: 6px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.links-open:hover {
+  background: var(--active);
+}
+
+.links-name {
+  font-size: 12.5px;
+  color: #3a6ea5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.links-host {
+  font-size: 10.5px;
+  color: var(--ink-soft);
+  opacity: 0.75;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.links-remove {
+  opacity: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.links-item:hover .links-remove {
+  opacity: 1;
+}
+
+.links-remove:hover {
+  background: var(--active);
+  color: var(--ink);
+}
+
 .page-title-input {
   width: 100%;
   border: none;

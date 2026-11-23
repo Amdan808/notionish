@@ -13,15 +13,21 @@ import type { BNBlock, PageDoc, PageNode, PageSummary } from "./model";
 import {
   ancestorsOf,
   backlinksFor,
+  hostOf,
+  linksOf,
   pageTitle,
   pageTree,
   toBlockNoteBlocks,
   toPageDoc,
+  withBlockLink,
+  withoutBlockLink,
 } from "./model";
+import type { BlockLink } from "./model";
 import { insertWikilink, noteSchema } from "./links";
 import { confirmAction } from "./confirm";
 import { EXTERNAL_URL, openExternal } from "./openExternal";
 import SearchPalette from "./SearchPalette";
+import LinksPanel from "./LinksPanel";
 import QuickSwitcher from "./QuickSwitcher";
 import { isTauri, store } from "./store";
 
@@ -108,6 +114,43 @@ export default function App() {
     },
     [refresh],
   );
+
+  /** Attach a URL to a block and persist immediately — links are deliberate actions, not
+   *  typing, so they do not belong in the 400 ms debounce. */
+  const addBlockLink = async (blockId: string, url: string) => {
+    const base = docRef.current;
+    if (!base) return;
+    const link: BlockLink = {
+      url,
+      title: hostOf(url),
+      addedAt: new Date().toISOString(),
+    };
+    const next = withBlockLink(base, blockId, link);
+    docRef.current = next;
+    setDoc(next);
+    try {
+      await store.savePage(next);
+      setStatus("saved");
+    } catch (err) {
+      console.error("could not save link", err);
+      setStatus("error");
+    }
+  };
+
+  const removeBlockLink = async (blockId: string, url: string) => {
+    const base = docRef.current;
+    if (!base) return;
+    const next = withoutBlockLink(base, blockId, url);
+    docRef.current = next;
+    setDoc(next);
+    try {
+      await store.savePage(next);
+      setStatus("saved");
+    } catch (err) {
+      console.error("could not remove link", err);
+      setStatus("error");
+    }
+  };
 
   const createPage = async (parentId: string | null = null) => {
     const created = await store.createPage("Untitled", parentId);
@@ -336,6 +379,8 @@ export default function App() {
             ancestors={ancestorsOf(doc.page.id, pages)}
             onOpenId={(id) => setActiveId(id)}
             onCreateChild={() => void createPage(doc.page.id)}
+            onAddLink={addBlockLink}
+            onRemoveLink={removeBlockLink}
           />
         ) : (
           <div className="placeholder">Select or create a page.</div>
@@ -364,6 +409,8 @@ function PageEditor({
   ancestors,
   onOpenId,
   onCreateChild,
+  onAddLink,
+  onRemoveLink,
 }: {
   doc: PageDoc;
   onEdit: (blocks: BNBlock[], title: string) => void;
@@ -372,6 +419,8 @@ function PageEditor({
   ancestors: PageSummary[];
   onOpenId: (id: string) => void;
   onCreateChild: () => void;
+  onAddLink: (blockId: string, url: string) => Promise<void>;
+  onRemoveLink: (blockId: string, url: string) => Promise<void>;
 }) {
   const [title, setTitle] = useState(pageTitle(doc));
   const titleRef = useRef(title);
@@ -387,11 +436,33 @@ function PageEditor({
 
   const editor = useCreateBlockNote({ schema: noteSchema, initialContent: initialBlocks });
 
+  // Which block the cursor sits in decides which block the links panel is editing.
+  const [cursorBlockId, setCursorBlockId] = useState<string | null>(null);
+  const [cursorLabel, setCursorLabel] = useState("");
+
+  useEffect(() => {
+    const read = () => {
+      try {
+        const block = editor.getTextCursorPosition().block;
+        setCursorBlockId(block.id);
+        setCursorLabel(inlineTextOf(block.content).slice(0, 90));
+      } catch {
+        // No cursor yet (fresh mount); leave the panel in its empty state.
+      }
+    };
+    read();
+    const off = editor.onSelectionChange?.(read);
+    return () => {
+      if (typeof off === "function") off();
+    };
+  }, [editor]);
+
   const emit = (nextTitle: string) =>
     onEdit(editor.document as unknown as BNBlock[], nextTitle);
 
   return (
-    <div className="page">
+    <div className="page-row">
+      <div className="page">
       {ancestors.length > 0 && (
         <div className="breadcrumbs">
           {ancestors.map((a) => (
@@ -486,6 +557,19 @@ function PageEditor({
           </span>
         )}
       </footer>
+      </div>
+
+      <LinksPanel
+        blockId={cursorBlockId}
+        label={cursorLabel}
+        links={cursorBlockId ? linksOf(doc, cursorBlockId) : []}
+        onAdd={(url) => {
+          if (cursorBlockId) void onAddLink(cursorBlockId, url);
+        }}
+        onRemove={(url) => {
+          if (cursorBlockId) void onRemoveLink(cursorBlockId, url);
+        }}
+      />
     </div>
   );
 }
@@ -577,4 +661,28 @@ function PageRow({
         ))}
     </>
   );
+}
+
+/** Flatten a block's inline content to plain text, for the links panel label. */
+function inlineTextOf(content: unknown): string {
+  const parts: string[] = [];
+  const walk = (node: unknown) => {
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    const n = node as { type?: string; text?: string; props?: { target?: string }; content?: unknown };
+    if (typeof n.text === "string") {
+      parts.push(n.text);
+      return;
+    }
+    if (n.type === "wikilink") {
+      parts.push(`[[${n.props?.target ?? ""}]]`);
+      return;
+    }
+    if (n.content) walk(n.content);
+  };
+  walk(content);
+  return parts.join("").trim();
 }
