@@ -857,3 +857,26 @@ body {
   background: var(--side-bg);
 }
 
+
+/* ---------------- tables ---------------- */
+
+/*
+ * BlockNote lays tables out with fixed column widths, so past ~5 columns the table is wider
+ * than the page column. Keep it scrolling inside the editor instead of spilling over the
+ * page and being clipped by the window edge.
+ */
+.bn-editor [data-content-type="table"] .tableWrapper {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.bn-editor [data-content-type="table"] table {
+  min-width: min-content;
+}
+
+.bn-editor [data-content-type="table"] td,
+.bn-editor [data-content-type="table"] th {
+  max-width: 320px;
+  overflow-wrap: anywhere;
+}

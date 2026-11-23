@@ -55,11 +55,8 @@ export default function BlockLinks({
   const anchorOf = useCallback(
     (blockId: string): Anchor | null => {
       const host = hostRef.current;
-      if (!host) return null;
-      const el = host.querySelector<HTMLElement>(
-        `[data-node-type="blockContainer"][data-id="${CSS.escape(blockId)}"]`,
-      );
-      if (!el) return null;
+      const el = host ? blockElement(host, blockId) : null;
+      if (!host || !el) return null;
       return {
         id: blockId,
         top: el.getBoundingClientRect().top - host.getBoundingClientRect().top,
@@ -115,10 +112,16 @@ export default function BlockLinks({
     if (!host) return;
 
     const onOver = (e: MouseEvent) => {
-      const el = (e.target as HTMLElement | null)?.closest?.(
-        '[data-node-type="blockContainer"]',
-      ) as HTMLElement | null;
-      const id = el?.dataset.id;
+      const hit = (e.target as HTMLElement | null)?.closest?.("[data-id]") as
+        | HTMLElement
+        | null;
+      if (!hit) return;
+      // The outer wrapper carries the same id; the inner block element is the real one.
+      const inner =
+        hit.getAttribute("data-node-type") === "blockOuter"
+          ? (hit.querySelector('[data-id]:not([data-node-type="blockOuter"])') as HTMLElement | null)
+          : hit;
+      const id = inner?.dataset.id;
       if (!id) return;
       const anchor = anchorOf(id);
       if (anchor) setHover(anchor);
@@ -168,6 +171,23 @@ export default function BlockLinks({
     host.addEventListener("paste", onPaste, true);
     return () => host.removeEventListener("paste", onPaste, true);
   }, [anchorOf, editor, hostRef, onAdd]);
+
+  // Belt and braces: if hover tracking never fires (nested or re-rendered DOM), the block
+  // holding the cursor still offers its chip.
+  useEffect(() => {
+    const off = editor.onSelectionChange?.(() => {
+      try {
+        const id = editor.getTextCursorPosition().block.id;
+        const anchor = anchorOf(id);
+        if (anchor) setHover(anchor);
+      } catch {
+        // no cursor yet
+      }
+    });
+    return () => {
+      if (typeof off === "function") off();
+    };
+  }, [anchorOf, editor]);
 
   // Esc closes; a click anywhere outside the popover closes.
   useEffect(() => {
@@ -284,6 +304,25 @@ export default function BlockLinks({
           document.body,
         )}
     </>
+  );
+}
+
+
+/**
+ * The element that visually represents a block. BlockNote wraps blocks in an outer div that
+ * shares the id, and the exact node type carrying `data-id` has changed between versions,
+ * so resolve it instead of hard-coding one selector.
+ */
+function blockElement(host: HTMLElement, blockId: string): HTMLElement | null {
+  const all = Array.from(
+    host.querySelectorAll<HTMLElement>(`[data-id="${CSS.escape(blockId)}"]`),
+  );
+  const inner = all.filter((el) => el.getAttribute("data-node-type") !== "blockOuter");
+  return (
+    inner.find((el) => el.getAttribute("data-node-type") === "blockContainer") ??
+    inner[inner.length - 1] ??
+    all[all.length - 1] ??
+    null
   );
 }
 
