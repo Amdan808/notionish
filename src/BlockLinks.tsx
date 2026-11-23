@@ -179,7 +179,9 @@ export default function BlockLinks({
       try {
         const id = editor.getTextCursorPosition().block.id;
         const anchor = anchorOf(id);
-        if (anchor) setHover(anchor);
+        // Never override an active hover: clicking the chip blurs the editor and would
+        // otherwise move the chip away from the pointer before the click lands.
+        if (anchor) setHover((prev) => prev ?? anchor);
       } catch {
         // no cursor yet
       }
@@ -219,6 +221,7 @@ export default function BlockLinks({
             className={`block-marker${open?.id === m.id ? " open" : ""}`}
             style={{ top: m.top }}
             title={`${m.count} ${m.count === 1 ? "link" : "links"} on this block`}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOpen({ id: m.id, top: m.top })}
           >
             {m.count}
@@ -230,6 +233,7 @@ export default function BlockLinks({
             className="block-marker ghost"
             style={{ top: hover.top }}
             title="Add a link or page reference"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOpen(hover)}
           >
             +
