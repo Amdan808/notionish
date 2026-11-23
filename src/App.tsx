@@ -457,12 +457,54 @@ function PageEditor({
     };
   }, [editor]);
 
+  const [panelOpen, setPanelOpen] = useState(false);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const totalLinks = Object.values(doc.blockLinks ?? {}).reduce((n, l) => n + l.length, 0);
+
+  // Gutter markers for blocks that carry links. Done by class on ProseMirror's own block
+  // elements rather than by rendering inside the editor: appending nodes into PM's tree
+  // gets wiped on the next keystroke, a class does not.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    const apply = () => {
+      host.querySelectorAll<HTMLElement>("[data-links-count]").forEach((el) => {
+        el.removeAttribute("data-links-count");
+        el.classList.remove("has-block-links");
+      });
+      for (const [id, links] of Object.entries(doc.blockLinks ?? {})) {
+        if (!links || links.length === 0) continue;
+        const el = host.querySelector<HTMLElement>(
+          `[data-node-type="blockContainer"][data-id="${CSS.escape(id)}"]`,
+        );
+        if (!el) continue;
+        el.classList.add("has-block-links");
+        el.setAttribute("data-links-count", String(links.length));
+      }
+    };
+
+    apply();
+    const t = window.setTimeout(apply, 60);
+    return () => window.clearTimeout(t);
+  }, [doc.blockLinks, editor]);
+
   const emit = (nextTitle: string) =>
     onEdit(editor.document as unknown as BNBlock[], nextTitle);
 
   return (
-    <div className="page-row">
+    <div className="page-shell">
       <div className="page">
+        <div className="page-tools">
+          <button
+            className={`links-toggle${panelOpen ? " on" : ""}`}
+            title="Links attached to blocks"
+            onClick={() => setPanelOpen((v) => !v)}
+          >
+            <span aria-hidden>🔗</span>
+            <span>Links{totalLinks > 0 ? ` · ${totalLinks}` : ""}</span>
+          </button>
+        </div>
       {ancestors.length > 0 && (
         <div className="breadcrumbs">
           {ancestors.map((a) => (
@@ -483,6 +525,7 @@ function PageEditor({
           emit(e.target.value);
         }}
       />
+      <div className="editor-host" ref={hostRef}>
       <BlockNoteView editor={editor} theme="light" onChange={() => emit(titleRef.current)}>
         <SuggestionMenuController
           triggerCharacter="/"
@@ -534,6 +577,7 @@ function PageEditor({
           }}
         />
       </BlockNoteView>
+      </div>
 
       <footer className="backlinks">
         {backlinks.length > 0 ? (
@@ -559,17 +603,20 @@ function PageEditor({
       </footer>
       </div>
 
-      <LinksPanel
-        blockId={cursorBlockId}
-        label={cursorLabel}
-        links={cursorBlockId ? linksOf(doc, cursorBlockId) : []}
-        onAdd={(url) => {
-          if (cursorBlockId) void onAddLink(cursorBlockId, url);
-        }}
-        onRemove={(url) => {
-          if (cursorBlockId) void onRemoveLink(cursorBlockId, url);
-        }}
-      />
+      {panelOpen && (
+        <LinksPanel
+          blockId={cursorBlockId}
+          label={cursorLabel}
+          links={cursorBlockId ? linksOf(doc, cursorBlockId) : []}
+          onClose={() => setPanelOpen(false)}
+          onAdd={(url) => {
+            if (cursorBlockId) void onAddLink(cursorBlockId, url);
+          }}
+          onRemove={(url) => {
+            if (cursorBlockId) void onRemoveLink(cursorBlockId, url);
+          }}
+        />
+      )}
     </div>
   );
 }

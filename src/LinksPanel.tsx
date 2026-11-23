@@ -12,12 +12,14 @@ export default function LinksPanel({
   links,
   onAdd,
   onRemove,
+  onClose,
 }: {
   blockId: string | null;
   label: string;
   links: BlockLink[];
   onAdd: (url: string) => void;
   onRemove: (url: string) => void;
+  onClose: () => void;
 }) {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
@@ -38,6 +40,9 @@ export default function LinksPanel({
       <div className="links-head">
         <span className="links-title">Links</span>
         {links.length > 0 && <span className="links-count">{links.length}</span>}
+        <button className="links-close" title="Hide panel" onClick={onClose}>
+          ×
+        </button>
       </div>
 
       {!blockId ? (
