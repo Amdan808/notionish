@@ -146,11 +146,60 @@ export function toBlockNoteBlocks(doc: PageDoc): BNBlock[] {
         id: b.id,
         type: b.type,
         props: b.props,
-        content: b.content,
+        // Hand-typed [[brackets]] become chips here, so a link is clickable whether it was
+        // inserted from the menu or typed out.
+        content: Array.isArray(b.content) ? linkifyInline(b.content) : b.content,
         children: build(b.children),
       }));
 
   return build(doc.page.children);
+}
+
+/**
+ * Split text runs so any `[[Target]]` inside them becomes a wikilink chip. Styling on the
+ * surrounding text is preserved.
+ */
+export function linkifyInline<T>(content: T[]): T[] {
+  const out: T[] = [];
+  for (const node of content as unknown as {
+    type?: string;
+    text?: string;
+    styles?: unknown;
+  }[]) {
+    if (node?.type !== "text" || typeof node.text !== "string") {
+      out.push(node as unknown as T);
+      continue;
+    }
+
+    const src = node.text;
+    const re = new RegExp(WIKILINK_RE.source, "g");
+    let cursor = 0;
+    let m: RegExpExecArray | null;
+
+    while ((m = re.exec(src))) {
+      const target = m[1].trim();
+      if (!target) continue;
+      if (m.index > cursor) {
+        out.push({
+          type: "text",
+          text: src.slice(cursor, m.index),
+          styles: node.styles,
+        } as unknown as T);
+      }
+      out.push({ type: "wikilink", props: { target } } as unknown as T);
+      cursor = m.index + m[0].length;
+    }
+
+    if (cursor === 0) out.push(node as unknown as T);
+    else if (cursor < src.length) {
+      out.push({
+        type: "text",
+        text: src.slice(cursor),
+        styles: node.styles,
+      } as unknown as T);
+    }
+  }
+  return out;
 }
 
 export function summarize(doc: PageDoc, order: number): PageSummary {

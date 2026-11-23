@@ -12,6 +12,7 @@ import {
   backlinksFor,
   emptyPage,
   linksFromDoc,
+  linkifyInline,
   pageText,
   pageTree,
   searchDoc,
@@ -238,7 +239,22 @@ const orphaned = pageTree([row("g", "gone", 0, "G")]);
 assert.equal(orphaned.length, 1);
 assert.equal(orphaned[0].id, "g");
 
-console.log("model round-trip: all 13 assertions passed");
+// 14. Typed [[brackets]] become chips on load, so a hand-typed link is clickable too.
+const typed = linkifyInline([
+  { type: "text", text: "see [[Kale]] and [[Chard]] now", styles: { bold: true } },
+]);
+assert.equal(typed.length, 5, "two links split the run into five nodes");
+assert.deepEqual(
+  typed.map((n: any) => (n.type === "wikilink" ? `<${n.props.target}>` : n.text)),
+  ["see ", "<Kale>", " and ", "<Chard>", " now"],
+);
+assert.deepEqual((typed[0] as any).styles, { bold: true }, "styles survive the split");
+
+const plain = [{ type: "text", text: "no links here", styles: {} }];
+assert.equal(linkifyInline(plain).length, 1, "text without links is left alone");
+assert.equal(linkifyInline(plain)[0], plain[0], "and not needlessly copied");
+
+console.log("model round-trip: all 14 assertions passed");
 
 
 

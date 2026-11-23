@@ -14,7 +14,7 @@ import { BlockNoteSchema, defaultInlineContentSpecs } from "@blocknote/core";
 import { createReactInlineContentSpec } from "@blocknote/react";
 
 /** Set by App so a chip can navigate without threading callbacks through the schema. */
-let openPageHandler: (title: string) => void = () => {};
+export let openPageHandler: ((title: string) => void) | null = null;
 
 export function setOpenPageHandler(fn: (title: string) => void) {
   openPageHandler = fn;
@@ -31,23 +31,16 @@ export const WikilinkInline = createReactInlineContentSpec(
   {
     render: ({ inlineContent }) => {
       const target = String(inlineContent.props.target ?? "");
+      // No onClick here on purpose: ProseMirror's own DOM handling swallows clicks inside
+      // the editable tree before React's synthetic events fire. App.tsx delegates clicks
+      // in the capture phase instead, keyed off data-wikilink-target.
       return (
         <span
           className="wikilink"
           role="link"
           tabIndex={0}
+          data-wikilink-target={target}
           title={target ? `Go to "${target}"` : "Empty link"}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (target) openPageHandler(target);
-          }}
-          onKeyDown={(e) => {
-            if ((e.key === "Enter" || e.key === " ") && target) {
-              e.preventDefault();
-              openPageHandler(target);
-            }
-          }}
         >
           {target ? `[[${target}]]` : "[[]]"}
         </span>

@@ -18,8 +18,9 @@ import {
   toBlockNoteBlocks,
   toPageDoc,
 } from "./model";
-import { insertWikilink, noteSchema, setOpenPageHandler } from "./links";
+import { insertWikilink, noteSchema } from "./links";
 import { confirmAction } from "./confirm";
+import { EXTERNAL_URL, openExternal } from "./openExternal";
 import SearchPalette from "./SearchPalette";
 import QuickSwitcher from "./QuickSwitcher";
 import { isTauri, store } from "./store";
@@ -187,12 +188,68 @@ export default function App() {
     [pages, refresh],
   );
 
-  // Chips render inside BlockNote's React tree, so they reach us through a module hook.
+  // Chips are rendered inside ProseMirror's editable tree, which handles pointer events
+  // itself and never lets React's onClick fire. Delegating in the capture phase at the
+  // document level runs before the editor sees the event, so navigation actually happens.
   useEffect(() => {
-    setOpenPageHandler((title) => {
-      void openByTitle(title);
-    });
+    const chipOf = (node: EventTarget | null): HTMLElement | null => {
+      const el = node instanceof HTMLElement ? node.closest(".wikilink") : null;
+      return el instanceof HTMLElement ? el : null;
+    };
+
+    const go = (chip: HTMLElement) => {
+      const target = chip.dataset.wikilinkTarget ?? "";
+      if (!target) return;
+      void openByTitle(target).catch((err) => {
+        console.error("wikilink navigation failed", target, err);
+      });
+    };
+
+    const onClick = (e: MouseEvent) => {
+      const chip = chipOf(e.target);
+      if (!chip) return;
+      // Suppress the editor's default so clicking a link navigates instead of placing a
+      // caret; otherwise the click also collapses the selection inside the chip.
+      e.preventDefault();
+      e.stopPropagation();
+      go(chip);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const chip = chipOf(e.target);
+      if (!chip) return;
+      e.preventDefault();
+      e.stopPropagation();
+      go(chip);
+    };
+
+    document.addEventListener("click", onClick, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("click", onClick, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
   }, [openByTitle]);
+
+  // External hyperlinks are useless without this: the webview refuses to navigate to
+  // another origin and window.open is a no-op, so the URL goes to the OS browser instead.
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      const anchor =
+        e.target instanceof HTMLElement ? e.target.closest("a[href]") : null;
+      if (!(anchor instanceof HTMLAnchorElement)) return;
+      const href = anchor.getAttribute("href") ?? "";
+      if (!EXTERNAL_URL.test(href)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void openExternal(href).catch((err) =>
+        console.error("could not open link", href, err),
+      );
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, []);
 
   // ⌘K searches everything; ⌘O jumps by title. Bound on window so both work from inside
   // the editor, which swallows most keys.
