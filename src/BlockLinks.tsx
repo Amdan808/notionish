@@ -191,6 +191,25 @@ export default function BlockLinks({
     };
   }, [anchorOf, editor]);
 
+  // Opening a chip happens on mousedown, in the capture phase, before the editor can blur
+  // or reflow. Everything else about the chip — hover state, click, focus — has proved
+  // unreliable once the pointer leaves the text.
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const chip = (e.target as HTMLElement | null)?.closest?.(".block-marker") as
+        | HTMLElement
+        | null;
+      const id = chip?.dataset.blockId;
+      if (!chip || !id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const anchor = anchorOf(id);
+      if (anchor) setOpen(anchor);
+    };
+    document.addEventListener("mousedown", onDown, true);
+    return () => document.removeEventListener("mousedown", onDown, true);
+  }, [anchorOf]);
+
   // Esc closes; a click anywhere outside the popover closes.
   useEffect(() => {
     if (!open) return;
@@ -219,6 +238,7 @@ export default function BlockLinks({
           <button
             key={m.id}
             className={`block-marker${open?.id === m.id ? " open" : ""}`}
+            data-block-id={m.id}
             style={{ top: m.top }}
             title={`${m.count} ${m.count === 1 ? "link" : "links"} on this block`}
             onMouseDown={(e) => e.preventDefault()}
@@ -228,9 +248,10 @@ export default function BlockLinks({
           </button>
         ))}
 
-        {hover && !open && !marks.some((m) => m.id === hover.id) && (
+        {hover && !marks.some((m) => m.id === hover.id) && (
           <button
-            className="block-marker ghost"
+            className={`block-marker ghost${open?.id === hover.id ? " open" : ""}`}
+            data-block-id={hover.id}
             style={{ top: hover.top }}
             title="Add a link or page reference"
             onMouseDown={(e) => e.preventDefault()}
