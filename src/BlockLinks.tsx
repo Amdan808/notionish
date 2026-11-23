@@ -1,12 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { hostOf, normalizeUrl, type BlockLink } from "./model";
+import {
+  hostOf,
+  linkKey,
+  normalizeLinks,
+  normalizeUrl,
+  type BlockLink,
+  type PageSummary,
+} from "./model";
+import { fuzzyMatch } from "./fuzzy";
 import { openExternal } from "./openExternal";
 
 /**
  * Links ride on blocks, so the control rides on the block too: a chip sits in the right
  * gutter of every block that carries links, and clicking it opens a popover anchored to
- * that block's vertical position. No always-on panel, no toolbar toggle.
+ * that block's vertical position.
+ *
+ * A reference is either an external URL or another page. Page references store the page
+ * id, so renaming the target does not break them the way an inline [[wikilink]] would.
  *
  * The chips are a measured overlay rather than nodes inside the editor, because
  * ProseMirror rebuilds its DOM on every keystroke and would eat anything we appended.
@@ -21,14 +32,20 @@ export default function BlockLinks({
   editor,
   hostRef,
   blockLinks,
+  pages,
+  currentPageId,
   onAdd,
   onRemove,
+  onOpenPage,
 }: {
   editor: any;
   hostRef: React.RefObject<HTMLDivElement | null>;
   blockLinks: Record<string, BlockLink[]>;
-  onAdd: (blockId: string, url: string) => void;
-  onRemove: (blockId: string, url: string) => void;
+  pages: PageSummary[];
+  currentPageId: string;
+  onAdd: (blockId: string, link: BlockLink) => void;
+  onRemove: (blockId: string, key: string) => void;
+  onOpenPage: (pageId: string) => void;
 }) {
   const [marks, setMarks] = useState<(Anchor & { count: number })[]>([]);
   const [hover, setHover] = useState<Anchor | null>(null);
@@ -43,15 +60,20 @@ export default function BlockLinks({
         `[data-node-type="blockContainer"][data-id="${CSS.escape(blockId)}"]`,
       );
       if (!el) return null;
-      return { id: blockId, top: el.getBoundingClientRect().top - host.getBoundingClientRect().top };
+      return {
+        id: blockId,
+        top: el.getBoundingClientRect().top - host.getBoundingClientRect().top,
+      };
     },
     [hostRef],
   );
 
   const measure = useCallback(() => {
     const next: (Anchor & { count: number })[] = [];
-    for (const [id, list] of Object.entries(blockLinks)) {
-      if (!list || list.length === 0) continue;
+    for (const [id, raw] of Object.entries(blockLinks)) {
+      // Normalise on read: entries written before page refs existed have no `kind`.
+      const list = normalizeLinks(raw);
+      if (list.length === 0) continue;
       const anchor = anchorOf(id);
       if (anchor) next.push({ ...anchor, count: list.length });
     }
@@ -133,7 +155,12 @@ export default function BlockLinks({
 
       e.preventDefault();
       e.stopPropagation();
-      onAdd(blockId, url);
+      onAdd(blockId, {
+        kind: "url",
+        url,
+        title: hostOf(url),
+        addedAt: new Date().toISOString(),
+      });
       const anchor = anchorOf(blockId);
       if (anchor) setOpen(anchor);
     };
@@ -161,7 +188,7 @@ export default function BlockLinks({
     };
   }, [open]);
 
-  const labelled = open ? linksOfId(blockLinks, open.id) : [];
+  const attached = open ? normalizeLinks(blockLinks[open.id]) : [];
 
   return (
     <>
@@ -182,7 +209,7 @@ export default function BlockLinks({
           <button
             className="block-marker ghost"
             style={{ top: hover.top }}
-            title="Add a link to this block"
+            title="Add a link or page reference"
             onClick={() => setOpen(hover)}
           >
             +
@@ -195,12 +222,12 @@ export default function BlockLinks({
           <div
             className="link-popover"
             style={{
-              top: Math.min(Math.max(56, windowTop(open, hostRef)), window.innerHeight - 300),
+              top: Math.min(Math.max(56, windowTop(open, hostRef)), window.innerHeight - 320),
             }}
           >
             <div className="popover-head">
               <span className="popover-title">Links</span>
-              <span className="popover-count">{labelled.length}</span>
+              <span className="popover-count">{attached.length}</span>
               <button className="popover-close" title="Close" onClick={() => setOpen(null)}>
                 ×
               </button>
@@ -209,35 +236,43 @@ export default function BlockLinks({
             <p className="popover-block">{blockLabel(editor, open.id) || "Empty block"}</p>
 
             <AddField
-              onAdd={(url) => {
-                onAdd(open.id, url);
+              pages={pages.filter((p) => p.id !== currentPageId)}
+              onAdd={(link) => {
+                onAdd(open.id, link);
                 const anchor = anchorOf(open.id);
                 if (anchor) setOpen(anchor);
               }}
             />
 
-            {labelled.length === 0 ? (
-              <p className="popover-hint">No links on this block yet.</p>
+            {attached.length === 0 ? (
+              <p className="popover-hint">Paste a URL, or type a page name to reference.</p>
             ) : (
               <ul className="popover-list">
-                {labelled.map((link) => (
-                  <li key={link.url} className="popover-item">
+                {attached.map((link) => (
+                  <li key={linkKey(link)} className="popover-item">
                     <button
                       className="popover-open"
-                      title={link.url}
-                      onClick={() =>
-                        void openExternal(link.url).catch((err) =>
-                          console.error("could not open link", link.url, err),
-                        )
-                      }
+                      title={link.kind === "page" ? "Go to page" : link.url}
+                      onClick={() => {
+                        if (link.kind === "page") {
+                          setOpen(null);
+                          onOpenPage(link.pageId);
+                        } else {
+                          void openExternal(link.url).catch((err) =>
+                            console.error("could not open link", link.url, err),
+                          );
+                        }
+                      }}
                     >
-                      <span className="popover-name">{link.title || hostOf(link.url)}</span>
-                      <span className="popover-host">{hostOf(link.url)}</span>
+                      <span className="popover-name">{link.title}</span>
+                      <span className="popover-host">
+                        {link.kind === "page" ? "Page" : hostOf(link.url)}
+                      </span>
                     </button>
                     <button
                       className="popover-remove"
-                      title="Remove link"
-                      onClick={() => onRemove(open.id, link.url)}
+                      title="Remove"
+                      onClick={() => onRemove(open.id, linkKey(link))}
                     >
                       ×
                     </button>
@@ -259,19 +294,55 @@ function windowTop(anchor: Anchor, hostRef: React.RefObject<HTMLDivElement | nul
   return host.getBoundingClientRect().top + anchor.top;
 }
 
-function AddField({ onAdd }: { onAdd: (url: string) => void }) {
+function AddField({
+  pages,
+  onAdd,
+}: {
+  pages: PageSummary[];
+  onAdd: (link: BlockLink) => void;
+}) {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
 
+  const url = normalizeUrl(draft);
+  const query = draft.trim();
+
+  // Suggestions only while the text is not already a URL.
+  const matches =
+    url || !query
+      ? []
+      : pages
+          .map((page) => ({ page, match: fuzzyMatch(query, page.title || "Untitled") }))
+          .filter(
+            (row): row is { page: PageSummary; match: { score: number; indices: number[] } } =>
+              Boolean(row.match),
+          )
+          .sort((a, b) => b.match.score - a.match.score)
+          .slice(0, 5);
+
+  const attachPage = (page: PageSummary) => {
+    setDraft("");
+    setError("");
+    onAdd({
+      kind: "page",
+      pageId: page.id,
+      title: page.title || "Untitled",
+      addedAt: new Date().toISOString(),
+    });
+  };
+
   const submit = () => {
-    const url = normalizeUrl(draft);
-    if (!url) {
-      setError(draft.trim() ? "That does not look like a URL." : "");
+    if (url) {
+      setDraft("");
+      setError("");
+      onAdd({ kind: "url", url, title: hostOf(url), addedAt: new Date().toISOString() });
       return;
     }
-    setError("");
-    setDraft("");
-    onAdd(url);
+    if (matches.length > 0) {
+      attachPage(matches[0].page);
+      return;
+    }
+    setError(query ? "No page by that name, and it is not a URL." : "");
   };
 
   return (
@@ -279,7 +350,7 @@ function AddField({ onAdd }: { onAdd: (url: string) => void }) {
       <div className="popover-add">
         <input
           className={`popover-input${error ? " invalid" : ""}`}
-          placeholder="Paste a URL…"
+          placeholder="URL or page name…"
           value={draft}
           spellCheck={false}
           onChange={(e) => {
@@ -300,13 +371,23 @@ function AddField({ onAdd }: { onAdd: (url: string) => void }) {
           Add
         </button>
       </div>
+
+      {matches.length > 0 && (
+        <ul className="popover-suggest">
+          {matches.map(({ page }) => (
+            <li key={page.id}>
+              <button className="suggest-row" onClick={() => attachPage(page)}>
+                <span className="suggest-name">{page.title || "Untitled"}</span>
+                <span className="suggest-kind">page</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
       {error && <p className="popover-error">{error}</p>}
     </>
   );
-}
-
-function linksOfId(blockLinks: Record<string, BlockLink[]>, id: string): BlockLink[] {
-  return blockLinks[id] ?? [];
 }
 
 /** Plain text of a block, for the popover header. */

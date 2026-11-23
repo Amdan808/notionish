@@ -16,6 +16,7 @@ import {
   linksFromDoc,
   linksOf,
   linkifyInline,
+  normalizeLinks,
   normalizeUrl,
   pageText,
   pageTree,
@@ -284,18 +285,68 @@ oil.blocks[oilBlock] = {
 };
 oil.page.children = [oilBlock];
 
-let withLinks = withBlockLink(oil, oilBlock, { url: "https://a.com", title: "A", addedAt: "t" });
-withLinks = withBlockLink(withLinks, oilBlock, { url: "https://b.com", title: "B", addedAt: "t" });
-withLinks = withBlockLink(withLinks, oilBlock, { url: "https://a.com", title: "A2", addedAt: "t2" });
+let withLinks = withBlockLink(oil, oilBlock, {
+  kind: "url",
+  url: "https://a.com",
+  title: "A",
+  addedAt: "t",
+});
+withLinks = withBlockLink(withLinks, oilBlock, {
+  kind: "url",
+  url: "https://b.com",
+  title: "B",
+  addedAt: "t",
+});
+withLinks = withBlockLink(withLinks, oilBlock, {
+  kind: "url",
+  url: "https://a.com",
+  title: "A2",
+  addedAt: "t2",
+});
 
 assert.equal(linksOf(withLinks, oilBlock).length, 2, "re-adding a URL replaces it");
 assert.equal(linksOf(withLinks, oilBlock)[0].title, "A2", "newest link first");
 assert.equal(blocksWithLinks(withLinks).length, 1, "page walks find the block");
 
-const oneLeft = withoutBlockLink(withLinks, oilBlock, "https://b.com");
-assert.equal(linksOf(oneLeft, oilBlock).length, 1);
+// A page reference is a separate identity from a URL, and survives a rename of the
+// target because it stores the id.
+withLinks = withBlockLink(withLinks, oilBlock, {
+  kind: "page",
+  pageId: "page-oil",
+  title: "Oil change",
+  addedAt: "t3",
+});
+assert.equal(linksOf(withLinks, oilBlock).length, 3, "page ref coexists with urls");
 assert.deepEqual(
-  withoutBlockLink(oneLeft, oilBlock, "https://a.com").blockLinks,
+  linksOf(withLinks, oilBlock).map((l) => (l.kind === "page" ? `page:${l.pageId}` : l.url)),
+  ["page:page-oil", "https://a.com", "https://b.com"],
+  "page ref is newest and keyed by id",
+);
+withLinks = withBlockLink(withLinks, oilBlock, {
+  kind: "page",
+  pageId: "page-oil",
+  title: "Oil change (renamed)",
+  addedAt: "t4",
+});
+assert.equal(linksOf(withLinks, oilBlock).length, 3, "duplicate page ref replaced, not added");
+assert.equal(
+  (linksOf(withLinks, oilBlock)[0] as { title: string }).title,
+  "Oil change (renamed)",
+  "re-adding a page ref updates the label",
+);
+
+// Links written before page refs existed carry no `kind`; they must read as URLs.
+assert.deepEqual(
+  normalizeLinks([{ url: "https://old.example/x", title: "Old", addedAt: "t" }]),
+  [{ kind: "url", url: "https://old.example/x", title: "Old", addedAt: "t" }],
+  "legacy entries are read as urls",
+);
+
+const oneLeft = withoutBlockLink(withLinks, oilBlock, "url:https://b.com");
+assert.equal(linksOf(oneLeft, oilBlock).length, 2);
+assert.deepEqual(
+  withoutBlockLink(withoutBlockLink(oneLeft, oilBlock, "url:https://a.com"), oilBlock, "page:page-oil")
+    .blockLinks,
   {},
   "removing the last link drops the block key",
 );

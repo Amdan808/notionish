@@ -48,12 +48,10 @@ export interface PageDoc {
   blockLinks?: Record<BlockId, BlockLink[]>;
 }
 
-/** A reference attached to a block. Not the same thing as an inline `[[wikilink]]`. */
-export interface BlockLink {
-  url: string;
-  title: string;
-  addedAt: string;
-}
+/** A reference attached to a block: either an external URL or another page. */
+export type BlockLink =
+  | { kind: "url"; url: string; title: string; addedAt: string }
+  | { kind: "page"; pageId: string; title: string; addedAt: string };
 
 export interface PageSummary {
   id: BlockId;
@@ -466,21 +464,61 @@ export function hostOf(url: string): string {
 }
 
 export function linksOf(doc: PageDoc, blockId: string): BlockLink[] {
-  return doc.blockLinks?.[blockId] ?? [];
+  return normalizeLinks(doc.blockLinks?.[blockId]);
+}
+
+/** Stable identity for a link, used for dedupe and removal. */
+export function linkKey(link: BlockLink): string {
+  return link.kind === "page" ? `page:${link.pageId}` : `url:${link.url}`;
 }
 
 /**
- * Attach a URL to a block. Re-adding the same URL replaces the old entry instead of
+ * Links written before page references existed have no `kind`; those are URLs. Reading
+ * through this keeps old page files working without a migration pass.
+ */
+export function normalizeLinks(raw: unknown): BlockLink[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BlockLink[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const l = item as {
+      kind?: string;
+      url?: string;
+      pageId?: string;
+      title?: string;
+      addedAt?: string;
+    };
+    if (l.kind === "page" && typeof l.pageId === "string") {
+      out.push({
+        kind: "page",
+        pageId: l.pageId,
+        title: l.title ?? "Untitled",
+        addedAt: l.addedAt ?? "",
+      });
+    } else if (typeof l.url === "string") {
+      out.push({
+        kind: "url",
+        url: l.url,
+        title: l.title ?? hostOf(l.url),
+        addedAt: l.addedAt ?? "",
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Attach a link to a block. Re-adding the same target replaces the old entry instead of
  * duplicating it, which is what happens when you paste a link twice.
  */
 export function withBlockLink(doc: PageDoc, blockId: string, link: BlockLink): PageDoc {
-  const existing = linksOf(doc, blockId);
-  const next = [link, ...existing.filter((l) => l.url !== link.url)];
-  return { ...doc, blockLinks: { ...doc.blockLinks, [blockId]: next } };
+  const key = linkKey(link);
+  const existing = linksOf(doc, blockId).filter((l) => linkKey(l) !== key);
+  return { ...doc, blockLinks: { ...doc.blockLinks, [blockId]: [link, ...existing] } };
 }
 
-export function withoutBlockLink(doc: PageDoc, blockId: string, url: string): PageDoc {
-  const next = linksOf(doc, blockId).filter((l) => l.url !== url);
+export function withoutBlockLink(doc: PageDoc, blockId: string, key: string): PageDoc {
+  const next = linksOf(doc, blockId).filter((l) => linkKey(l) !== key);
   const blockLinks: Record<string, BlockLink[]> = { ...doc.blockLinks };
   if (next.length > 0) blockLinks[blockId] = next;
   else delete blockLinks[blockId];

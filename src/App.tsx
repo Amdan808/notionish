@@ -13,7 +13,6 @@ import type { BNBlock, PageDoc, PageNode, PageSummary } from "./model";
 import {
   ancestorsOf,
   backlinksFor,
-  hostOf,
   pageTitle,
   pageTree,
   toBlockNoteBlocks,
@@ -116,14 +115,9 @@ export default function App() {
 
   /** Attach a URL to a block and persist immediately — links are deliberate actions, not
    *  typing, so they do not belong in the 400 ms debounce. */
-  const addBlockLink = async (blockId: string, url: string) => {
+  const addBlockLink = async (blockId: string, link: BlockLink) => {
     const base = docRef.current;
     if (!base) return;
-    const link: BlockLink = {
-      url,
-      title: hostOf(url),
-      addedAt: new Date().toISOString(),
-    };
     const next = withBlockLink(base, blockId, link);
     docRef.current = next;
     setDoc(next);
@@ -136,10 +130,10 @@ export default function App() {
     }
   };
 
-  const removeBlockLink = async (blockId: string, url: string) => {
+  const removeBlockLink = async (blockId: string, key: string) => {
     const base = docRef.current;
     if (!base) return;
-    const next = withoutBlockLink(base, blockId, url);
+    const next = withoutBlockLink(base, blockId, key);
     docRef.current = next;
     setDoc(next);
     try {
@@ -376,6 +370,7 @@ export default function App() {
             pageTitles={pages.map((p) => p.title)}
             backlinks={backlinks}
             ancestors={ancestorsOf(doc.page.id, pages)}
+            pages={pages}
             onOpenId={(id) => setActiveId(id)}
             onCreateChild={() => void createPage(doc.page.id)}
             onAddLink={addBlockLink}
@@ -406,6 +401,7 @@ function PageEditor({
   pageTitles,
   backlinks,
   ancestors,
+  pages,
   onOpenId,
   onCreateChild,
   onAddLink,
@@ -416,10 +412,11 @@ function PageEditor({
   pageTitles: string[];
   backlinks: PageSummary[];
   ancestors: PageSummary[];
+  pages: PageSummary[];
   onOpenId: (id: string) => void;
   onCreateChild: () => void;
-  onAddLink: (blockId: string, url: string) => Promise<void>;
-  onRemoveLink: (blockId: string, url: string) => Promise<void>;
+  onAddLink: (blockId: string, link: BlockLink) => Promise<void>;
+  onRemoveLink: (blockId: string, key: string) => Promise<void>;
 }) {
   const [title, setTitle] = useState(pageTitle(doc));
   const titleRef = useRef(title);
@@ -520,8 +517,11 @@ function PageEditor({
           editor={editor}
           hostRef={hostRef}
           blockLinks={doc.blockLinks ?? {}}
-          onAdd={(blockId, url) => void onAddLink(blockId, url)}
-          onRemove={(blockId, url) => void onRemoveLink(blockId, url)}
+          pages={pages}
+          currentPageId={doc.page.id}
+          onAdd={(blockId, link) => void onAddLink(blockId, link)}
+          onRemove={(blockId, key) => void onRemoveLink(blockId, key)}
+          onOpenPage={onOpenId}
         />
       </div>
 
