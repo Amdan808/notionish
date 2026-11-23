@@ -1,0 +1,351 @@
+import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { hostOf, normalizeUrl, type BlockLink } from "./model";
+import { openExternal } from "./openExternal";
+
+/**
+ * Links ride on blocks, so the control rides on the block too: a chip sits in the right
+ * gutter of every block that carries links, and clicking it opens a popover anchored to
+ * that block's vertical position. No always-on panel, no toolbar toggle.
+ *
+ * The chips are a measured overlay rather than nodes inside the editor, because
+ * ProseMirror rebuilds its DOM on every keystroke and would eat anything we appended.
+ */
+
+interface Anchor {
+  id: string;
+  top: number;
+}
+
+export default function BlockLinks({
+  editor,
+  hostRef,
+  blockLinks,
+  onAdd,
+  onRemove,
+}: {
+  editor: any;
+  hostRef: React.RefObject<HTMLDivElement | null>;
+  blockLinks: Record<string, BlockLink[]>;
+  onAdd: (blockId: string, url: string) => void;
+  onRemove: (blockId: string, url: string) => void;
+}) {
+  const [marks, setMarks] = useState<(Anchor & { count: number })[]>([]);
+  const [hover, setHover] = useState<Anchor | null>(null);
+  const [open, setOpen] = useState<Anchor | null>(null);
+
+  /** Vertical offset of a block, relative to the editor host. */
+  const anchorOf = useCallback(
+    (blockId: string): Anchor | null => {
+      const host = hostRef.current;
+      if (!host) return null;
+      const el = host.querySelector<HTMLElement>(
+        `[data-node-type="blockContainer"][data-id="${CSS.escape(blockId)}"]`,
+      );
+      if (!el) return null;
+      return { id: blockId, top: el.getBoundingClientRect().top - host.getBoundingClientRect().top };
+    },
+    [hostRef],
+  );
+
+  const measure = useCallback(() => {
+    const next: (Anchor & { count: number })[] = [];
+    for (const [id, list] of Object.entries(blockLinks)) {
+      if (!list || list.length === 0) continue;
+      const anchor = anchorOf(id);
+      if (anchor) next.push({ ...anchor, count: list.length });
+    }
+    setMarks(next);
+  }, [anchorOf, blockLinks]);
+
+  // Re-measure whenever the editor reflows: scroll, resize, typing, link changes.
+  useEffect(() => {
+    let raf = 0;
+    const schedule = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        measure();
+      });
+    };
+
+    schedule();
+    const host = hostRef.current;
+    const scroller = (host?.closest(".main") as HTMLElement | null) ?? window;
+    scroller.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+
+    const offChange = editor.onChange?.(schedule);
+    const offSelection = editor.onSelectionChange?.(schedule);
+
+    return () => {
+      scroller.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      if (typeof offChange === "function") offChange();
+      if (typeof offSelection === "function") offSelection();
+      cancelAnimationFrame(raf);
+    };
+  }, [editor, measure, hostRef]);
+
+  // Which block the pointer is over, so blocks without links can offer the chip too.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    const onOver = (e: MouseEvent) => {
+      const el = (e.target as HTMLElement | null)?.closest?.(
+        '[data-node-type="blockContainer"]',
+      ) as HTMLElement | null;
+      const id = el?.dataset.id;
+      if (!id) return;
+      const anchor = anchorOf(id);
+      if (anchor) setHover(anchor);
+    };
+    const onLeave = () => setHover(null);
+
+    host.addEventListener("mouseover", onOver);
+    host.addEventListener("mouseleave", onLeave);
+    return () => {
+      host.removeEventListener("mouseover", onOver);
+      host.removeEventListener("mouseleave", onLeave);
+    };
+  }, [anchorOf, hostRef]);
+
+  // Pasting a bare URL while a block is focused attaches it instead of dumping the raw
+  // text into the sentence. Multi-token clipboard content is left alone.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    const onPaste = (e: ClipboardEvent) => {
+      const text = e.clipboardData?.getData("text/plain")?.trim() ?? "";
+      if (!text || /\s/.test(text)) return;
+      const url = normalizeUrl(text);
+      if (!url) return;
+
+      let blockId: string | null = null;
+      try {
+        blockId = editor.getTextCursorPosition().block.id;
+      } catch {
+        blockId = null;
+      }
+      if (!blockId) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      onAdd(blockId, url);
+      const anchor = anchorOf(blockId);
+      if (anchor) setOpen(anchor);
+    };
+
+    host.addEventListener("paste", onPaste, true);
+    return () => host.removeEventListener("paste", onPaste, true);
+  }, [anchorOf, editor, hostRef, onAdd]);
+
+  // Esc closes; a click anywhere outside the popover closes.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(null);
+    };
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.(".link-popover, .block-marker")) return;
+      setOpen(null);
+    };
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown, true);
+    };
+  }, [open]);
+
+  const labelled = open ? linksOfId(blockLinks, open.id) : [];
+
+  return (
+    <>
+      <div className="marker-layer">
+        {marks.map((m) => (
+          <button
+            key={m.id}
+            className={`block-marker${open?.id === m.id ? " open" : ""}`}
+            style={{ top: m.top }}
+            title={`${m.count} ${m.count === 1 ? "link" : "links"} on this block`}
+            onClick={() => setOpen({ id: m.id, top: m.top })}
+          >
+            {m.count}
+          </button>
+        ))}
+
+        {hover && !open && !marks.some((m) => m.id === hover.id) && (
+          <button
+            className="block-marker ghost"
+            style={{ top: hover.top }}
+            title="Add a link to this block"
+            onClick={() => setOpen(hover)}
+          >
+            +
+          </button>
+        )}
+      </div>
+
+      {open &&
+        createPortal(
+          <div
+            className="link-popover"
+            style={{
+              top: Math.min(Math.max(56, windowTop(open, hostRef)), window.innerHeight - 300),
+            }}
+          >
+            <div className="popover-head">
+              <span className="popover-title">Links</span>
+              <span className="popover-count">{labelled.length}</span>
+              <button className="popover-close" title="Close" onClick={() => setOpen(null)}>
+                ×
+              </button>
+            </div>
+
+            <p className="popover-block">{blockLabel(editor, open.id) || "Empty block"}</p>
+
+            <AddField
+              onAdd={(url) => {
+                onAdd(open.id, url);
+                const anchor = anchorOf(open.id);
+                if (anchor) setOpen(anchor);
+              }}
+            />
+
+            {labelled.length === 0 ? (
+              <p className="popover-hint">No links on this block yet.</p>
+            ) : (
+              <ul className="popover-list">
+                {labelled.map((link) => (
+                  <li key={link.url} className="popover-item">
+                    <button
+                      className="popover-open"
+                      title={link.url}
+                      onClick={() =>
+                        void openExternal(link.url).catch((err) =>
+                          console.error("could not open link", link.url, err),
+                        )
+                      }
+                    >
+                      <span className="popover-name">{link.title || hostOf(link.url)}</span>
+                      <span className="popover-host">{hostOf(link.url)}</span>
+                    </button>
+                    <button
+                      className="popover-remove"
+                      title="Remove link"
+                      onClick={() => onRemove(open.id, link.url)}
+                    >
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+/** Where the popover should sit vertically: level with its block, clamped into view. */
+function windowTop(anchor: Anchor, hostRef: React.RefObject<HTMLDivElement | null>): number {
+  const host = hostRef.current;
+  if (!host) return 120;
+  return host.getBoundingClientRect().top + anchor.top;
+}
+
+function AddField({ onAdd }: { onAdd: (url: string) => void }) {
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState("");
+
+  const submit = () => {
+    const url = normalizeUrl(draft);
+    if (!url) {
+      setError(draft.trim() ? "That does not look like a URL." : "");
+      return;
+    }
+    setError("");
+    setDraft("");
+    onAdd(url);
+  };
+
+  return (
+    <>
+      <div className="popover-add">
+        <input
+          className={`popover-input${error ? " invalid" : ""}`}
+          placeholder="Paste a URL…"
+          value={draft}
+          spellCheck={false}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            if (error) setError("");
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              submit();
+            } else if (e.key === "Escape") {
+              setDraft("");
+              setError("");
+            }
+          }}
+        />
+        <button className="popover-add-btn" disabled={!draft.trim()} onClick={submit}>
+          Add
+        </button>
+      </div>
+      {error && <p className="popover-error">{error}</p>}
+    </>
+  );
+}
+
+function linksOfId(blockLinks: Record<string, BlockLink[]>, id: string): BlockLink[] {
+  return blockLinks[id] ?? [];
+}
+
+/** Plain text of a block, for the popover header. */
+function blockLabel(editor: any, id: string): string {
+  const walk = (blocks: any[]): string | null => {
+    for (const block of blocks) {
+      if (block.id === id) return inlineText(block.content).slice(0, 90);
+      const nested = walk(block.children ?? []);
+      if (nested !== null) return nested;
+    }
+    return null;
+  };
+  return walk(editor.document ?? []) ?? "";
+}
+
+function inlineText(content: unknown): string {
+  const parts: string[] = [];
+  const walk = (node: unknown) => {
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    const n = node as {
+      type?: string;
+      text?: string;
+      props?: { target?: string };
+      content?: unknown;
+    };
+    if (typeof n.text === "string") {
+      parts.push(n.text);
+      return;
+    }
+    if (n.type === "wikilink") {
+      parts.push(`[[${n.props?.target ?? ""}]]`);
+      return;
+    }
+    if (n.content) walk(n.content);
+  };
+  walk(content);
+  return parts.join("").trim();
+}

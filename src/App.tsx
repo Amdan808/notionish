@@ -14,7 +14,6 @@ import {
   ancestorsOf,
   backlinksFor,
   hostOf,
-  linksOf,
   pageTitle,
   pageTree,
   toBlockNoteBlocks,
@@ -27,7 +26,7 @@ import { insertWikilink, noteSchema } from "./links";
 import { confirmAction } from "./confirm";
 import { EXTERNAL_URL, openExternal } from "./openExternal";
 import SearchPalette from "./SearchPalette";
-import LinksPanel from "./LinksPanel";
+import BlockLinks from "./BlockLinks";
 import QuickSwitcher from "./QuickSwitcher";
 import { isTauri, store } from "./store";
 
@@ -436,58 +435,7 @@ function PageEditor({
 
   const editor = useCreateBlockNote({ schema: noteSchema, initialContent: initialBlocks });
 
-  // Which block the cursor sits in decides which block the links panel is editing.
-  const [cursorBlockId, setCursorBlockId] = useState<string | null>(null);
-  const [cursorLabel, setCursorLabel] = useState("");
-
-  useEffect(() => {
-    const read = () => {
-      try {
-        const block = editor.getTextCursorPosition().block;
-        setCursorBlockId(block.id);
-        setCursorLabel(inlineTextOf(block.content).slice(0, 90));
-      } catch {
-        // No cursor yet (fresh mount); leave the panel in its empty state.
-      }
-    };
-    read();
-    const off = editor.onSelectionChange?.(read);
-    return () => {
-      if (typeof off === "function") off();
-    };
-  }, [editor]);
-
-  const [panelOpen, setPanelOpen] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
-  const totalLinks = Object.values(doc.blockLinks ?? {}).reduce((n, l) => n + l.length, 0);
-
-  // Gutter markers for blocks that carry links. Done by class on ProseMirror's own block
-  // elements rather than by rendering inside the editor: appending nodes into PM's tree
-  // gets wiped on the next keystroke, a class does not.
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-
-    const apply = () => {
-      host.querySelectorAll<HTMLElement>("[data-links-count]").forEach((el) => {
-        el.removeAttribute("data-links-count");
-        el.classList.remove("has-block-links");
-      });
-      for (const [id, links] of Object.entries(doc.blockLinks ?? {})) {
-        if (!links || links.length === 0) continue;
-        const el = host.querySelector<HTMLElement>(
-          `[data-node-type="blockContainer"][data-id="${CSS.escape(id)}"]`,
-        );
-        if (!el) continue;
-        el.classList.add("has-block-links");
-        el.setAttribute("data-links-count", String(links.length));
-      }
-    };
-
-    apply();
-    const t = window.setTimeout(apply, 60);
-    return () => window.clearTimeout(t);
-  }, [doc.blockLinks, editor]);
 
   const emit = (nextTitle: string) =>
     onEdit(editor.document as unknown as BNBlock[], nextTitle);
@@ -495,16 +443,6 @@ function PageEditor({
   return (
     <div className="page-shell">
       <div className="page">
-        <div className="page-tools">
-          <button
-            className={`links-toggle${panelOpen ? " on" : ""}`}
-            title="Links attached to blocks"
-            onClick={() => setPanelOpen((v) => !v)}
-          >
-            <span aria-hidden>🔗</span>
-            <span>Links{totalLinks > 0 ? ` · ${totalLinks}` : ""}</span>
-          </button>
-        </div>
       {ancestors.length > 0 && (
         <div className="breadcrumbs">
           {ancestors.map((a) => (
@@ -577,6 +515,14 @@ function PageEditor({
           }}
         />
       </BlockNoteView>
+
+        <BlockLinks
+          editor={editor}
+          hostRef={hostRef}
+          blockLinks={doc.blockLinks ?? {}}
+          onAdd={(blockId, url) => void onAddLink(blockId, url)}
+          onRemove={(blockId, url) => void onRemoveLink(blockId, url)}
+        />
       </div>
 
       <footer className="backlinks">
@@ -602,21 +548,6 @@ function PageEditor({
         )}
       </footer>
       </div>
-
-      {panelOpen && (
-        <LinksPanel
-          blockId={cursorBlockId}
-          label={cursorLabel}
-          links={cursorBlockId ? linksOf(doc, cursorBlockId) : []}
-          onClose={() => setPanelOpen(false)}
-          onAdd={(url) => {
-            if (cursorBlockId) void onAddLink(cursorBlockId, url);
-          }}
-          onRemove={(url) => {
-            if (cursorBlockId) void onRemoveLink(cursorBlockId, url);
-          }}
-        />
-      )}
     </div>
   );
 }
@@ -708,28 +639,4 @@ function PageRow({
         ))}
     </>
   );
-}
-
-/** Flatten a block's inline content to plain text, for the links panel label. */
-function inlineTextOf(content: unknown): string {
-  const parts: string[] = [];
-  const walk = (node: unknown) => {
-    if (Array.isArray(node)) {
-      node.forEach(walk);
-      return;
-    }
-    if (!node || typeof node !== "object") return;
-    const n = node as { type?: string; text?: string; props?: { target?: string }; content?: unknown };
-    if (typeof n.text === "string") {
-      parts.push(n.text);
-      return;
-    }
-    if (n.type === "wikilink") {
-      parts.push(`[[${n.props?.target ?? ""}]]`);
-      return;
-    }
-    if (n.content) walk(n.content);
-  };
-  walk(content);
-  return parts.join("").trim();
 }
