@@ -15,7 +15,9 @@ import {
   backlinksFor,
   pageTitle,
   pageTree,
+  sourcesOfPage,
   toBlockNoteBlocks,
+  toMarkdown,
   toPageDoc,
   withBlockLink,
   withoutBlockLink,
@@ -26,6 +28,9 @@ import { confirmAction } from "./confirm";
 import { EXTERNAL_URL, openExternal } from "./openExternal";
 import SearchPalette from "./SearchPalette";
 import BlockLinks from "./BlockLinks";
+import ReferencesPanel from "./ReferencesPanel";
+import { invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
 import QuickSwitcher from "./QuickSwitcher";
 import { isTauri, store } from "./store";
 
@@ -420,6 +425,8 @@ function PageEditor({
 }) {
   const [title, setTitle] = useState(pageTitle(doc));
   const titleRef = useRef(title);
+  const [refsOpen, setRefsOpen] = useState(false);
+  const sourceCount = sourcesOfPage(doc).length;
 
   // BlockNote throws on an empty initialContent, so an empty page starts with one
   // paragraph block. That block is what the cursor lands in on first open.
@@ -437,9 +444,88 @@ function PageEditor({
   const emit = (nextTitle: string) =>
     onEdit(editor.document as unknown as BNBlock[], nextTitle);
 
+  /** Jump from a reference in the panel to the block that cites it. */
+  const focusBlock = (blockId: string) => {
+    const el = hostRef.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(blockId)}"]`);
+    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+    try {
+      editor.setTextCursorPosition(blockId, "end");
+    } catch {
+      // block vanished between render and click
+    }
+    if (el) {
+      el.classList.add("flash");
+      window.setTimeout(() => el.classList.remove("flash"), 1400);
+    }
+  };
+
+  /**
+   * Export is a plain markdown file: the page as the notes app of your choice would write
+   * it, sources as footnotes. Nothing is written unless a path is chosen.
+   */
+  const exportMarkdown = async () => {
+    const body = toMarkdown(doc);
+    const name = `${pageTitle(doc).replace(/[\\/:*?"<>|]/g, "-").trim() || "Untitled"}.md`;
+    if (!isTauri()) {
+      const url = URL.createObjectURL(new Blob([body], { type: "text/markdown" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+    const target = await save({
+      defaultPath: name,
+      filters: [{ name: "Markdown", extensions: ["md"] }],
+    });
+    if (!target) return;
+    try {
+      await invoke("write_export", { path: target, contents: body });
+    } catch (err) {
+      window.alert(`Export failed: ${String(err)}`);
+    }
+  };
+
+  // ⌘⇧L adds a source to the block under the cursor, ⌘⇧R toggles the panel, ⌘⇧E exports.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || !e.shiftKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "l") {
+        e.preventDefault();
+        window.dispatchEvent(new Event("notionish:add-source"));
+      } else if (key === "r") {
+        e.preventDefault();
+        setRefsOpen((v) => !v);
+      } else if (key === "e") {
+        e.preventDefault();
+        void exportMarkdown();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
+
   return (
     <div className="page-shell">
       <div className="page">
+      <div className="page-bar">
+        <button
+          className={`bar-btn${refsOpen ? " active" : ""}`}
+          title="Every source on this page, grouped (⌘⇧R)"
+          onClick={() => setRefsOpen((v) => !v)}
+        >
+          References{sourceCount > 0 ? ` ${sourceCount}` : ""}
+        </button>
+        <button
+          className="bar-btn"
+          title="Export as Markdown (⌘⇧E)"
+          onClick={() => void exportMarkdown()}
+        >
+          Export .md
+        </button>
+      </div>
       {ancestors.length > 0 && (
         <div className="breadcrumbs">
           {ancestors.map((a) => (
@@ -548,6 +634,14 @@ function PageEditor({
         )}
       </footer>
       </div>
+
+      {refsOpen && (
+        <ReferencesPanel
+          doc={doc}
+          onClose={() => setRefsOpen(false)}
+          onFocusBlock={focusBlock}
+        />
+      )}
     </div>
   );
 }

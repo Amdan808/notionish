@@ -126,7 +126,13 @@ export default function BlockLinks({
       const anchor = anchorOf(id);
       if (anchor) setHover(anchor);
     };
-    const onLeave = () => setHover(null);
+    const onLeave = (e: MouseEvent) => {
+      // Moving onto the chip is not leaving: the chip lives in the same gutter and must
+      // stay put long enough to be pressed.
+      const to = e.relatedTarget as Node | null;
+      if (to && host.contains(to)) return;
+      setHover(null);
+    };
 
     host.addEventListener("mouseover", onOver);
     host.addEventListener("mouseleave", onLeave);
@@ -209,6 +215,21 @@ export default function BlockLinks({
     document.addEventListener("mousedown", onDown, true);
     return () => document.removeEventListener("mousedown", onDown, true);
   }, [anchorOf]);
+
+  // The chip is a mouse affordance; the keyboard route has to work on its own.
+  useEffect(() => {
+    const onAddSource = () => {
+      try {
+        const id = editor.getTextCursorPosition().block.id;
+        const anchor = anchorOf(id);
+        if (anchor) setOpen(anchor);
+      } catch {
+        // no cursor
+      }
+    };
+    window.addEventListener("notionish:add-source", onAddSource);
+    return () => window.removeEventListener("notionish:add-source", onAddSource);
+  }, [anchorOf, editor]);
 
   // Esc closes; a click anywhere outside the popover closes.
   useEffect(() => {

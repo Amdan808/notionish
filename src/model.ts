@@ -541,3 +541,162 @@ export function blocksWithLinks(doc: PageDoc): { blockId: string; links: BlockLi
   walk(doc.page.children);
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// Sources: one reference, cited by many blocks
+// ---------------------------------------------------------------------------
+
+export interface SourceGroup {
+  key: string;
+  link: BlockLink;
+  /** Blocks citing this source, in reading order. */
+  blockIds: BlockId[];
+}
+
+/** Blocks in reading order: depth-first over the page block's children. */
+export function blocksInOrder(doc: PageDoc): { block: Block; depth: number }[] {
+  const out: { block: Block; depth: number }[] = [];
+  const walk = (ids: BlockId[], depth: number) => {
+    for (const id of ids) {
+      const block = doc.blocks[id];
+      if (!block) continue;
+      out.push({ block, depth });
+      walk(block.children, depth + 1);
+    }
+  };
+  walk(doc.page.children, 0);
+  return out;
+}
+
+/**
+ * Every source on the page, grouped by what it points at, in order of first citation.
+ * Two blocks citing the same URL collapse into one group — that grouping is the point of
+ * the references panel, and the same grouping shapes the markdown export.
+ */
+export function sourcesOfPage(doc: PageDoc): SourceGroup[] {
+  const groups = new Map<string, SourceGroup>();
+  for (const { block } of blocksInOrder(doc)) {
+    for (const link of normalizeLinks(doc.blockLinks?.[block.id])) {
+      const key = linkKey(link);
+      const existing = groups.get(key);
+      if (existing) {
+        existing.blockIds.push(block.id);
+        // A re-added reference carries the newest label the user typed.
+        existing.link = link;
+      } else {
+        groups.set(key, { key, link, blockIds: [block.id] });
+      }
+    }
+  }
+  return [...groups.values()];
+}
+
+/** One line describing a source, used by the panel and the export. */
+export function describeSource(link: BlockLink): string {
+  return link.kind === "url" ? link.url : `page:${link.title}`;
+}
+
+// ---------------------------------------------------------------------------
+// Markdown
+// ---------------------------------------------------------------------------
+
+interface InlineRun {
+  type?: string;
+  text?: string;
+  href?: string;
+  content?: unknown;
+  styles?: Record<string, unknown>;
+}
+
+/** Inline content of a block as markdown. Unknown shapes degrade to their text. */
+export function inlineToMarkdown(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((raw) => {
+      if (typeof raw === "string") return raw;
+      const run = raw as InlineRun;
+      if (run.type === "link") {
+        const label = inlineToMarkdown(run.content) || run.href || "";
+        return `[${label}](${run.href ?? ""})`;
+      }
+      let text = run.text ?? "";
+      if (!text) return "";
+      const s = run.styles ?? {};
+      if (s.code) text = `\`${text}\``;
+      if (s.bold) text = `**${text}**`;
+      if (s.italic) text = `*${text}*`;
+      if (s.strike) text = `~~${text}~~`;
+      return text;
+    })
+    .join("");
+}
+
+/** A single block, without its children, as markdown. */
+export function blockToMarkdown(block: Block): string {
+  const text = inlineToMarkdown(block.content);
+  const props = block.props as { level?: unknown; language?: unknown; checked?: unknown };
+  switch (block.type) {
+    case "heading": {
+      const level = typeof props.level === "number" ? Math.min(6, Math.max(1, props.level)) : 1;
+      return `${"#".repeat(level)} ${text}`;
+    }
+    case "quote":
+      return text
+        .split("\n")
+        .map((l) => `> ${l}`)
+        .join("\n");
+    case "codeBlock": {
+      const lang = typeof props.language === "string" ? props.language : "";
+      return ["```" + lang, text, "```"].join("\n");
+    }
+    case "bulletListItem":
+      return `- ${text}`;
+    case "numberedListItem":
+      return `1. ${text}`;
+    case "checkListItem":
+      return `- [${props.checked ? "x" : " "}] ${text}`;
+    default:
+      return text;
+  }
+}
+
+/**
+ * The page as portable markdown. Sources are cited inline as footnote markers and defined
+ * once at the bottom, so a source cited by four blocks appears four times in the prose and
+ * exactly once in the bibliography.
+ */
+export function toMarkdown(doc: PageDoc): string {
+  const groups = sourcesOfPage(doc);
+  const number = new Map(groups.map((g, i) => [g.key, i + 1]));
+
+  const lines: string[] = [`# ${pageTitle(doc)}`, ""];
+
+  for (const { block, depth } of blocksInOrder(doc)) {
+    const refs = normalizeLinks(doc.blockLinks?.[block.id]);
+    let body = blockToMarkdown(block);
+    if (refs.length > 0) {
+      const marks = refs.map((l) => `[^${number.get(linkKey(l)) ?? 0}]`).join("");
+      body = body.trim() ? `${body} ${marks}` : marks;
+    }
+    const pad = block.type === "codeBlock" ? "" : "  ".repeat(depth);
+    lines.push(
+      body
+        .split("\n")
+        .map((l) => (pad && l ? pad + l : l))
+        .join("\n"),
+    );
+    lines.push("");
+  }
+
+  if (groups.length > 0) {
+    lines.push("## Sources", "");
+    groups.forEach((g, i) => {
+      const cited = `*(cited in ${g.blockIds.length} ${g.blockIds.length === 1 ? "block" : "blocks"})*`;
+      lines.push(`[^${i + 1}]: ${g.link.title} — ${describeSource(g.link)} ${cited}`);
+    });
+    lines.push("");
+  }
+
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+}

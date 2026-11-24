@@ -23,6 +23,7 @@ pub fn run() {
       store::delete_page,
       store::reveal_workspace,
       store::search_pages,
+      store::write_export,
     ])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");

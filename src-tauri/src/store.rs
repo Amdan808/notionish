@@ -291,6 +291,17 @@ pub fn delete_page(app: AppHandle, id: String) -> Result<(), String> {
     fs::rename(&path, &dest).map_err(|e| format!("trash {}: {e}", path.display()))
 }
 
+/// Write an exported markdown file wherever the user pointed the save dialog. The export is
+/// a plain file on disk, not workspace state: deleting it costs nothing.
+#[tauri::command]
+pub fn write_export(path: String, contents: String) -> Result<(), String> {
+    let dest = PathBuf::from(&path);
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    fs::write(&dest, contents).map_err(|e| format!("write {}: {e}", dest.display()))
+}
+
 #[tauri::command]
 pub fn reveal_workspace(app: AppHandle) -> Result<(), String> {
     let root = workspace_root(&app)?;
@@ -557,6 +568,20 @@ mod tests {
         let (pre, hit, post) = split_snippet(&text, 6, 5);
         assert!(text.contains(&hit));
         assert!(!pre.is_empty() || !post.is_empty());
+    }
+
+    #[test]
+    fn export_writes_the_file_it_was_given() {
+        let dir = std::env::temp_dir().join(format!("notionish-export-{}", std::process::id()));
+        let path = dir.join("nested/note.md");
+        write_export(
+            path.to_string_lossy().to_string(),
+            "# Title\n\nbody [^1]\n".to_string(),
+        )
+        .expect("write");
+        let back = fs::read_to_string(&path).expect("read back");
+        assert_eq!(back, "# Title\n\nbody [^1]\n");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

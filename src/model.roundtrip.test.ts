@@ -16,6 +16,8 @@ import {
   linksFromDoc,
   linksOf,
   linkifyInline,
+  sourcesOfPage,
+  toMarkdown,
   normalizeLinks,
   normalizeUrl,
   pageText,
@@ -357,4 +359,78 @@ assert.deepEqual(
   "links for a deleted block are pruned on save",
 );
 
-console.log("model round-trip: all 15 assertions passed");
+// ---- the research milestone: cite a source, reword, cite again, export ----
+
+const block = (id: string, text: string): BNBlock => ({
+  id,
+  type: "paragraph",
+  props: {},
+  content: [{ type: "text", text, styles: {} }],
+  children: [],
+});
+
+let research = toPageDoc(
+  emptyPage("Oil change research", null, "pg-research"),
+  [block("b-task", "Drain the oil cold"), block("b-note", "Use 5W-30")],
+  "Oil change research",
+);
+research = withBlockLink(research, "b-task", {
+  kind: "url",
+  url: "https://parts.example/oil",
+  title: "Parts catalogue",
+  addedAt: "t1",
+});
+research = withBlockLink(research, "b-note", {
+  kind: "url",
+  url: "https://parts.example/oil",
+  title: "Parts catalogue",
+  addedAt: "t2",
+});
+research = withBlockLink(research, "b-task", {
+  kind: "page",
+  pageId: "pg-oil",
+  title: "Oil change",
+  addedAt: "t3",
+});
+
+// Rewording the block keeps its sources: they are keyed by block id, not by text.
+const reworded = toPageDoc(
+  research,
+  [block("b-task", "Drain the oil while the engine is warm"), block("b-note", "Use 5W-30")],
+  "Oil change research",
+);
+assert.equal(linksOf(reworded, "b-task").length, 2, "rewording a block keeps its sources");
+assert.equal(
+  linksOf(reworded, "b-task")[0].kind,
+  "page",
+  "and preserves which source is which",
+);
+
+const grouped = sourcesOfPage(reworded);
+assert.equal(grouped.length, 2, "a url cited twice is one source, plus one page ref");
+const partsSource = grouped.find((g) => g.link.kind === "url");
+assert.deepEqual(
+  partsSource?.blockIds,
+  ["b-task", "b-note"],
+  "one source grouped across the blocks that cite it",
+);
+
+const md = toMarkdown(reworded);
+assert.ok(md.startsWith("# Oil change research"), "export opens with the page title");
+assert.match(md, /Drain the oil while the engine is warm/, "export carries the current text");
+const marks = (md.match(/\[\^\d+\](?!:)/g) ?? []).length;
+assert.equal(marks, 3, "every citation is marked, the twice-cited source included");
+assert.equal((md.match(/^\[\^\d+\]:/gm) ?? []).length, 2, "one definition per source");
+
+const urlFootnote = md.match(/^\[\^(\d+)\]:.*parts\.example\/oil/m)?.[1];
+assert.ok(urlFootnote, "the url is defined in the bibliography");
+assert.equal(
+  (md.match(new RegExp(`\\[\\^${urlFootnote}\\](?!:)`, "g")) ?? []).length,
+  2,
+  "the source cited by two blocks is marked in both, and defined once",
+);
+assert.match(md, /## Sources/, "export has a sources section");
+assert.match(md, /https:\/\/parts\.example\/oil/, "export carries the url");
+assert.match(md, /cited in 2 blocks/, "export records how widely a source is cited");
+
+console.log("model round-trip: all assertions passed");
